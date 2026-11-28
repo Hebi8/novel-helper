@@ -30,7 +30,7 @@ npm run pack
 
 Use **⌘O** or **打开文件夹** to choose a folder. If the folder is not itself a book, marked books within four directory levels are listed for selection. When an unmarked folder contains both book files and marked books below it, the folder itself is listed first alongside those books; it is marked only if selected. An unmarked folder with book files and no marked books below it is marked in place. Otherwise, initialization lets you choose Chinese or English directory names and select the folders and starter files to create. Existing items are omitted and never overwritten.
 
-**新建一本书** on the welcome page uses the same flow. The system folder chooser can create a new folder. Each book has its own window; reopening a book focuses its existing window. The app restores tabs and cursors on launch.
+**新建一本书** on the welcome page uses the same flow. The system folder chooser can create a new folder. Open books appear as tabs in a single window (click **＋** in the tab bar to open another book or switch to one in iCloud or recent books); reopening an already-open book switches to its existing tab. The app restores open book tabs, document tabs and cursors on launch.
 
 ## Writing and navigation
 
@@ -50,7 +50,8 @@ Use **⌘O** or **打开文件夹** to choose a folder. If the folder is not its
 | Literal, case-insensitive book search | ⌘⇧F; total count, first 200 matches, no book-wide replacement |
 | Lore card / open lore file / open beside | ⌘I / F12 / ⌥F12 |
 | Split / focus | ⌘\ / ⌃⌘F |
-| Left sections / toggle left sidebar | ⌘1–3 / ⌘0 |
+| Switch / cycle / close book tab | ⌘1–9 / ⌃Tab, ⌃⇧Tab / ⌘W |
+| Toggle left sidebar | ⌘0 (left sections via sidebar header or **视图** menu) |
 | Right sections / toggle right sidebar | ⌥⌘1–3 / ⌥⌘0 |
 | Focus assistant / stop assistant | ⌘L / ⌘. |
 | Settings | ⌘, |
@@ -133,11 +134,11 @@ Requests include always-on lore, the book and ancestor outlines, previous chapte
 
 ## Settings
 
-**⌘,** opens grouped rows for continuation, providers and models, request parameters, context budgets, folder rules, usage, writing preferences, snapshots and the assistant. Numbers and text edit in place. Arrays and objects use JSON in a small dialog; invalid JSON is not saved. Defaults are listed in [`src/shared/defaults.ts`](src/shared/defaults.ts). There is no `files.storyFolder` setting: the selected folder is the book root.
+**⌘,** opens a 7-category settings window: **编辑器** (typography, headings, focus/scroll, input, word count and folder rules), **外观** (theme), **续写** (trigger, providers/models and context budgets), **助手** (ACP agent and snapshots), **用量** (daily limit and prices), **iCloud** (sync folder status), and **关于** (app info). Numbers and text edit in place. Arrays and objects use JSON in a small dialog; invalid JSON is not saved. Defaults are listed in [`src/shared/defaults.ts`](src/shared/defaults.ts). There is no `files.storyFolder` setting: the selected folder is the book root.
 
 Providers include Anthropic, OpenAI, DeepSeek, Gemini and OpenAI-compatible endpoints. Each provider's API key is entered separately and never displayed. Custom endpoints use `openaiCompatible.baseUrl` and `openaiCompatible.model`; extra request fields use `extraRequestBody`.
 
-`usage.prices` maps model IDs to USD prices per million tokens (`input`, `output`, `cacheRead`, `cacheWrite`). `usage.dailyLimitUsd` is an estimated daily limit: `0` means unlimited. Reaching the limit stops automatic requests; manually requested continuation remains available. Usage without known prices is marked unpriced rather than assumed free. The assistant uses its own account and is outside this ledger.
+`usage.prices` maps model IDs to USD prices per million tokens (`input`, `output`, `cacheRead`, `cacheWrite`). `usage.dailyLimitUsd` is an estimated daily limit: `0` means unlimited. Reaching the limit stops automatic requests; manually requested continuation remains available. Usage without known prices is marked unpriced rather than assumed free. Assistant usage through Claude Code is also recorded in this ledger and shown in the status bar and usage report (for subscription sign-in, shown as a reference estimate converted at API prices rather than an actual charge), but it is excluded from `usage.dailyLimitUsd`, which only counts continuation and outline-position API requests.
 
 All settings belong to the application. A book cannot change providers, endpoints, credentials, prices, limits or assistant commands.
 
@@ -153,7 +154,7 @@ Manual edits also have timed snapshots under `snapshots/<book-id>/` in the appli
 
 ## Syncing across two Macs
 
-- On one Mac, choose **存到 iCloud** from the book-name menu in the top bar (or **文件 → 存到 iCloud**). After confirmation, the app saves all open edits, covers the window with a blocking **正在存到 iCloud…** overlay until switching finishes or fails, and copies the book into `~/Library/Mobile Documents/com~apple~CloudDocs/hebi8L/<Folder>/` (recording each source file's path, size and modification time first, copying to `<Folder>.partial` while skipping `.git`, `node_modules` and legacy `.novel-helper/snapshots`, verifying every copied file byte-for-byte and rechecking that no source file changed, then exclusively `mkdir`-creating `<Folder>` before renaming `<Folder>.partial` onto it; aborting without touching any existing target and moving `.partial` to the Trash via `shell.trashItem` if the source changed during copy, the target appeared concurrently, or any step fails; refusing if there are unresolved conflicts, a running assistant turn, or an existing folder of the same name in iCloud). The original folder is left untouched; the app then closes the old window, opens the iCloud copy, replaces the old path in **最近打开**, and shows a one-time notice at the top of the new window.
+- On one Mac, choose **存到 iCloud** from the book-name menu in the top bar (or **文件 → 存到 iCloud**). After confirmation, the app saves all open edits, covers the window with a blocking **正在存到 iCloud…** overlay until switching finishes or fails, and copies the book into `~/Library/Mobile Documents/com~apple~CloudDocs/hebi8L/<Folder>/` (recording each source file's path, size and modification time first, copying to `<Folder>.partial` while skipping `.git`, `node_modules` and legacy `.novel-helper/snapshots`, verifying every copied file byte-for-byte and rechecking that no source file changed, then exclusively `mkdir`-creating `<Folder>` before renaming `<Folder>.partial` onto it; aborting without touching any existing target and moving `.partial` to the Trash via `shell.trashItem` if the source changed during copy, the target appeared concurrently, or any step fails; refusing if there are unresolved conflicts, a running assistant turn, or an existing folder of the same name in iCloud). The original folder is left untouched; the app then replaces the current book tab in place with the iCloud copy, replaces the old path in **最近打开**, and shows a one-time notice at the top of the tab.
 - On another Mac signed in to the same Apple Account, the welcome page lists folders under `hebi8L/` in **iCloud 里的书** (shown whenever at least one book folder exists, without deduplicating against **最近打开**, and watching the folder while the welcome page is open so newly synced books appear automatically); click a book to open it and keep writing. No iCloud UI is shown when `~/Library/Mobile Documents/com~apple~CloudDocs` does not exist, and **存到 iCloud** is hidden when the open book is already in iCloud Drive.
 - In Finder, choose **Keep Downloaded** (**保留下载**) on the book folder so chapters stay downloaded on disk rather than cloud-only placeholders.
 - Snapshots stay local on each Mac under its own application data directory and are never synced through iCloud. Saving a book to iCloud starts a new snapshot history under its new path; the old snapshots remain on that Mac's disk but are no longer visible in the UI.
