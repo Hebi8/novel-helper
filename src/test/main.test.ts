@@ -20,6 +20,8 @@ import { atomicWrite } from '../main/book/files';
 import { SettingsStore } from '../main/settings/store';
 import { CompletionService } from '../main/completion/service';
 import { buildTabItems, TabBarTracker } from '../main/window/tabBarState';
+import { buildMenuTemplate, formatRecentBookLabels, type MenuContext } from '../main/window/menuTemplate';
+import { refreshBookAfterAssistant } from '../main/reference/service';
 import { UsageStore } from '../storage/usageStore';
 import { WordCountStore } from '../storage/wordCountStore';
 import { assistantSettingsKey, completionSettingsKey, defaults, isCompletionSettingKey } from '../shared/defaults';
@@ -648,5 +650,134 @@ test('BookIndex.refreshPaths updates outlines immediately before waiting for wat
 	assert.equal(
 		[...after.nodes.values()].some((node) => node.title === '助手新增节点'),
 		true,
+	);
+});
+
+test('BookIndex.refreshPaths handles ENOTDIR when a directory becomes a file and still indexes new outlines without unhandled rejections', async (t) => {
+	const { book, index } = await fixture(t);
+	await mkdir(join(book, 'aux'), { recursive: true });
+	await writeFile(join(book, 'aux', 'old.md'), 'old text');
+	await index.read('aux/old.md');
+	const removed: DiskFile[] = [];
+	index.onFileChanged((file) => removed.push(file));
+
+	await rm(join(book, 'aux'), { recursive: true });
+	await writeFile(join(book, 'aux'), 'consolidated');
+	await writeFile(join(book, '大纲', 'new.md'), '# 新大纲\n\n## New leaf\n');
+
+	const unhandled: unknown[] = [];
+	const onUnhandled = (error: unknown) => {
+		unhandled.push(error);
+	};
+	process.on('unhandledRejection', onUnhandled);
+	try {
+		let broadcasts = 0;
+		await refreshBookAfterAssistant(index, ['aux', 'aux/old.md', '大纲/new.md'], () => {
+			broadcasts++;
+		});
+		assert.equal(broadcasts, 1);
+		assert.deepEqual(removed, [{ path: 'aux/old.md', text: '' }]);
+		const graph = await index.outline();
+		assert.equal(graph.nodes.has('大纲/new.md'), true);
+		assert.equal(
+			[...graph.nodes.values()].some((node) => node.title === 'New leaf'),
+			true,
+		);
+
+		// Even if refreshPaths itself throws, refreshBookAfterAssistant catches it and still broadcasts.
+		let fallbackBroadcasts = 0;
+		const errors: unknown[] = [];
+		const errorSpy = t.mock.method(console, 'error', (...args: unknown[]) => errors.push(args));
+		try {
+			await refreshBookAfterAssistant(
+				{
+					refreshPaths: async () => {
+						throw new Error('simulated refresh error');
+					},
+				},
+				['大纲/new.md'],
+				() => {
+					fallbackBroadcasts++;
+				},
+			);
+		} finally {
+			errorSpy.mock.restore();
+		}
+		assert.equal(fallbackBroadcasts, 1);
+		assert.equal(errors.length, 1);
+		await sleep(20);
+		assert.deepEqual(unhandled, []);
+	} finally {
+		process.removeListener('unhandledRejection', onUnhandled);
+	}
+});
+
+test('buildMenuTemplate enables global usageReport without a focused book, disables book commands, and disambiguates duplicate recent names', () => {
+	const sent: string[] = [];
+	const ctx: MenuContext = {
+		isMainWindowLocked: () => false,
+		isFocusedBookSavingToICloud: () => false,
+		isFocusedBookTrashing: () => false,
+		hasFocusedBook: () => false,
+		bookTabs: () => [],
+		recentBooks: () => [
+			{ root: '/tmp/local/book', name: 'book' },
+			{ root: '/tmp/cloud/book', name: 'book' },
+			{ root: '/tmp/other/独一本', name: '独一本' },
+		],
+		canSaveFocusedBookToICloud: () => false,
+		sendCommand: (command) => sent.push(command),
+		openSettings: () => {},
+		closeTab: async () => {},
+		cycleTab: () => {},
+		selectTab: () => {},
+		settings: {} as MenuContext['settings'],
+		completion: {} as MenuContext['completion'],
+		broadcast: () => {},
+	};
+	const template = buildMenuTemplate(ctx, {
+		open: () => {},
+		openRoot: () => {},
+		quit: () => {},
+		openLogs: () => {},
+		showHelp: () => {},
+	});
+	const items = template.flatMap((menu) => (Array.isArray(menu.submenu) ? menu.submenu : []));
+	const usageItem = items.find((item) => item.label === '用量和估算花费')!;
+	assert.equal(usageItem.enabled, true);
+	usageItem.click?.(undefined as never, undefined as never, undefined as never);
+	assert.deepEqual(sent, ['usageReport']);
+
+	for (const label of ['新建章', '快速打开', '全书搜索', '上次发给模型的内容', '重命名书…', '并排', '光标进助手输入框']) {
+		assert.equal(items.find((item) => item.label === label)?.enabled, false, label);
+	}
+
+	const recentSub = items.find((item) => item.label === '最近打开')!.submenu;
+	assert.ok(Array.isArray(recentSub));
+	assert.deepEqual(
+		recentSub.map((item) => item.label),
+		['book — local', 'book — cloud', '独一本'],
+	);
+
+	assert.deepEqual(
+		formatRecentBookLabels([
+			{ root: '/a/books/book', name: 'book' },
+			{ root: '/b/books/book', name: 'book' },
+		]),
+		['book — a/books', 'book — b/books'],
+	);
+	assert.deepEqual(
+		formatRecentBookLabels([
+			{ root: '/books/draft1', name: '长夜' },
+			{ root: '/books/draft2', name: '长夜' },
+		]),
+		['长夜 — draft1', '长夜 — draft2'],
+	);
+	assert.deepEqual(
+		formatRecentBookLabels([
+			{ root: '/a/雾港', name: '雾港' },
+			{ root: '/b/北境', name: '北境' },
+		]),
+		['雾港', '北境'],
 	);
 });

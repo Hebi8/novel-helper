@@ -58,6 +58,16 @@ export class UsageStore {
 		return this.ledger;
 	}
 
+	/** Reads the ledger without failing startup when the file on disk is corrupt or unreadable. */
+	async loadSafe(onError?: (error: unknown) => void): Promise<Ledger> {
+		try {
+			return await this.load();
+		} catch (error) {
+			onError?.(error);
+			return this.ledger;
+		}
+	}
+
 	/**
 	 * Adds one request to the totals on disk, on top of what other windows
 	 * have written: reading, adding and writing happen under the lock, so two
@@ -75,15 +85,20 @@ export class UsageStore {
 				prune(ledger, now);
 				if (await this.lock.holds(id)) {
 					const temporary = `${this.file}.${randomUUID()}.tmp`;
+					let published = false;
 					try {
 						await fs.writeFile(temporary, JSON.stringify(ledger));
-						await fs.rename(temporary, this.file);
-					} catch (error) {
-						await fs.rm(temporary, { force: true }).catch(() => {});
-						throw error;
+						if (await this.lock.holds(id)) {
+							await fs.rename(temporary, this.file);
+							published = true;
+							this.ledger = ledger;
+							written = true;
+						}
+					} finally {
+						if (!published) {
+							await fs.rm(temporary, { force: true }).catch(() => {});
+						}
 					}
-					this.ledger = ledger;
-					written = true;
 				}
 			} finally {
 				await this.lock.release(id);

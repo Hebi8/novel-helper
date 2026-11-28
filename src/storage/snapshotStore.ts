@@ -357,7 +357,14 @@ export class SnapshotStore {
 	begin(about: Pick<SnapshotRecord, 'kind' | 'title' | 'target'>): Promise<SnapshotRecord> {
 		const timedTrack = about.kind === 'conflict';
 		return this.exclusive(
-			() => this.scanAll(timedTrack ? this.timedObjects : this.objects),
+			async () => {
+				if (timedTrack) {
+					await Promise.all([this.listTurns(true), this.listTimed(true)]);
+				} else {
+					await this.listTimed(true);
+				}
+				return this.scanAll(timedTrack ? this.timedObjects : this.objects);
+			},
 			async (files) => {
 				const [turns, timed] = await Promise.all([this.listTurns(true), this.listTimed(true)]);
 				if (timedTrack) {
@@ -386,7 +393,10 @@ export class SnapshotStore {
 			}
 		}
 		return this.exclusive(
-			() => this.scanAll(this.timedObjects),
+			async () => {
+				await Promise.all([this.listTurns(true), this.listTimed(true)]);
+				return this.scanAll(this.timedObjects);
+			},
 			async (files) => {
 				const [turns, timed] = await Promise.all([this.listTurns(true), this.listTimed(true)]);
 				const all = [...turns, ...timed].sort(byTime);

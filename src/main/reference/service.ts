@@ -110,3 +110,20 @@ export async function quickItems(index: BookIndex): Promise<QuickItem[]> {
 		.map((path) => ({ id: `file:${path}`, path, title: stem(path), aliases: [], kind: 'file' }));
 	return [...chapters, ...lore, ...outline, ...others];
 }
+export async function refreshBookAfterAssistant(
+	book: Pick<BookIndex, 'refreshPaths'> | undefined,
+	paths: readonly string[],
+	broadcast: () => void,
+): Promise<void> {
+	if (!book || !paths.length) {
+		broadcast();
+		return;
+	}
+	try {
+		await book.refreshPaths(paths);
+	} catch (error) {
+		console.error('Failed to refresh book after assistant changes:', error);
+	} finally {
+		broadcast();
+	}
+}

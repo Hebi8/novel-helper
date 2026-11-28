@@ -54,7 +54,7 @@ export interface MainContext {
 	broadcast(channel: string, data: unknown): void;
 	open(root: string, source?: WebContents, selected?: boolean, options?: OpenBookOptions): Promise<OpenResult>;
 	openSettings(): void;
-	openWelcome(result?: OpenResult): void;
+	openWelcome(result?: OpenResult, notice?: string): void;
 	initialResult(event: IpcMainInvokeEvent): OpenResult | undefined;
 	initialNotice(event: IpcMainInvokeEvent): string | undefined;
 }

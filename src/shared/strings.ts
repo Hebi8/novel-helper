@@ -311,6 +311,7 @@ export const zh = {
 	buoyUnset: '尚未放置浮标',
 	buoyMissing: '浮标的节点已不在大纲中',
 	buoyUnreadable: (paths: readonly string[]) => `浮标所在的大纲文件读不了：${paths.join('、')}`,
+	buoyCorrupt: (path: string) => `浮标文件无法无损读取，未改动：${path}`,
 	buoyNotLocated: '没有完成定位，浮标未更改。请查看 API key 或模型回答。',
 	buoyFirst: '已经是第一个节点',
 	buoyLast: '已经是最后一个节点',
@@ -327,6 +328,7 @@ export const zh = {
 	nextNode: '下一个节点',
 	report: '上次发给模型的内容',
 	usageReport: '用量和估算花费',
+	usageLoadFailed: (reason: string) => `用量记录读取失败，已保留原文件：${reason}`,
 
 	nonUtf8: '这个文件不是 UTF-8 编码',
 	mixedLines: '这个文件混用了两种换行符',
@@ -580,8 +582,8 @@ const reportTranslations: Record<string, string> = {
 		'花费是 token 数乘以下面的单价，只是估算，以服务商的账单为准。',
 	'{0}: {1}.': '{0}：{1}。',
 	'{0}: no known price, so no cost is counted. Set `novelHelper.usage.prices` to add one.': '{0}：没有单价，所以不算花费。',
-	"Daily limit: none. Set `novelHelper.usage.dailyLimitUsd` to stop automatic requests once a day's estimated cost reaches it.":
-		'日上限：没有设。',
+	"Daily limit: none (counts continuation and outline position only, excluding assistant estimates). Set `novelHelper.usage.dailyLimitUsd` to stop automatic requests once a day's estimated cost reaches it.":
+		'日上限：没有设（仅统计续写和大纲定位费用，不含助手估算）。',
 	'The totals are kept on the machine the extension runs on, for this month and the last, and shared by all windows.':
 		'累计数存在本机，保留本月和上个月，所有窗口共用。',
 	Appearance: '外貌',
@@ -609,8 +611,8 @@ const reportTranslations: Record<string, string> = {
 		'助手走本机的 Claude Code；用订阅登录时，金额是按 API 价格折算的参考值，不是实际扣费。',
 	'Pause at the end of a line in a chapter file, or press Alt+\\ in any Markdown or plain-text file, then open this again.':
 		'还没有发过续写请求。',
-	"Daily limit: {0}. Once today's estimated cost reaches it, automatic requests stop until tomorrow; Alt+\\ still works.":
-		'日上限：{0}。今天的估算花费达到上限后，自动请求暂停至明天；⌥\\ 仍可手动续写。',
+	"Daily limit: {0} (counts continuation and outline position only, excluding assistant estimates). Once today's estimated cost reaches it, automatic requests stop until tomorrow; Alt+\\ still works.":
+		'日上限：{0}（仅统计续写和大纲定位费用，不含助手估算）。今天的估算花费达到上限后，自动请求暂停至明天；⌥\\ 仍可手动续写。',
 };
 export function translateReport(message: string, ...args: Array<string | number>): string {
 	return (reportTranslations[message] ?? message).replace(/\{(\d+)\}/g, (_match, n: string) => String(args[Number(n)]));

@@ -277,16 +277,19 @@ export class BookWindow {
 		this.options.onStateChanged();
 	}
 
-	openWelcome(result?: OpenResult): void {
+	openWelcome(result?: OpenResult, notice?: string): void {
 		const existing = this.tabs.find((tab) => !tab.index);
 		if (existing) {
 			if (result && !existing.view.webContents.isDestroyed()) {
 				existing.view.webContents.send(channels.openResult, result);
 			}
+			if (notice && !existing.view.webContents.isDestroyed()) {
+				existing.view.webContents.send(channels.notice, notice);
+			}
 			this.activateEntry(existing, false);
 			return;
 		}
-		const entry = this.createTabEntry(undefined, undefined, result);
+		const entry = this.createTabEntry(undefined, notice, result);
 		this.tabs.push(entry);
 		this.activateEntry(entry, false);
 	}

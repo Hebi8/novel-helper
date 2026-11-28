@@ -3,7 +3,7 @@ import { channels, type BuoyAction, type ReportKind } from '../../shared/api';
 import type { FieldValue } from '../../core/frontmatter';
 import type { MainContext } from '../context';
 import { bookPath } from '../book/paths';
-import { createLore, openCompanion, quickItems, referenceData, setLoreField } from './service';
+import { createLore, openCompanion, quickItems, referenceData, refreshBookAfterAssistant, setLoreField } from './service';
 import { onAssistantReverted, onAssistantTurnEnded, type AssistantFilesChanged } from '../assistant/events';
 export function registerReference(ctx: MainContext): void {
 	ipcMain.handle(channels.referenceGet, (event) => referenceData(ctx.bookFor(event)!));
@@ -33,11 +33,7 @@ export function registerReference(ctx: MainContext): void {
 	const notifyBuoys = ({ root, changes }: AssistantFilesChanged) => {
 		const book = ctx.bookByRoot(root);
 		const paths = changes.map((change) => change.path);
-		if (book && paths.length) {
-			void book.refreshPaths(paths).finally(() => ctx.broadcast(channels.buoyChanged, root));
-		} else {
-			ctx.broadcast(channels.buoyChanged, root);
-		}
+		void refreshBookAfterAssistant(book, paths, () => ctx.broadcast(channels.buoyChanged, root));
 	};
 	onAssistantTurnEnded(notifyBuoys);
 	onAssistantReverted(notifyBuoys);

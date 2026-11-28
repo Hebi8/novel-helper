@@ -18,6 +18,7 @@ import { bookEntries, type BookIndex } from './book/indexer';
 import { registerFeatures } from './register';
 import { installMenu } from './window/menu';
 import { resolveUserDataPath, USER_DATA_DIR_NAME } from './window/paths';
+import { errorMessage } from '../shared/errors';
 import { zh } from '../shared/strings';
 import { channels, type OpenResult } from '../shared/api';
 import type { MainContext } from './context';
@@ -56,8 +57,15 @@ if (!app.requestSingleInstanceLock()) {
 		const settings = new SettingsStore(directory);
 		const secrets = new SecretStore(directory);
 		const usage = new UsageStore(join(directory, 'usage'));
-		await usage.load();
+		let usageLoadError: string | undefined;
+		await usage.loadSafe((error) => {
+			usageLoadError = zh.usageLoadFailed(errorMessage(error));
+			console.error('Failed to load usage ledger:', error);
+		});
 		const completion = new CompletionService(settings, usage, (provider) => secrets.get(provider));
+		if (usageLoadError) {
+			completion.reportProblem(usageLoadError);
+		}
 		const windows = new WindowStore(directory);
 		const books = new Map<number, BookIndex>();
 		const snapshots = new BookSnapshots(
@@ -372,9 +380,9 @@ if (!app.requestSingleInstanceLock()) {
 				initialNotices.delete(event.sender.id);
 				return notice;
 			},
-			openWelcome: (result) => {
+			openWelcome: (result, notice) => {
 				const shell = ensureMainShell();
-				shell.openWelcome(result);
+				shell.openWelcome(result, notice);
 				shell.showAndFocus();
 				installMenu(context);
 			},
@@ -407,20 +415,35 @@ if (!app.requestSingleInstanceLock()) {
 		});
 		const rememberedActive = windows.value.active;
 		let reopenError: OpenResult | undefined;
+		let startupNotice = usageLoadError;
 		const restored = await restoreBooks(windows, async (root) => {
-			const result = await context.open(root, undefined, false, { activate: false, persistActive: false });
+			const notice = startupNotice && (!rememberedActive || root === rememberedActive) ? startupNotice : undefined;
+			if (notice) {
+				startupNotice = undefined;
+			}
+			const result = await context.open(root, undefined, false, { activate: false, persistActive: false, notice });
+			if (result.kind !== 'opened' && notice) {
+				startupNotice = notice;
+			}
 			if (result.kind === 'error') {
 				reopenError = result;
 			}
 			return result;
 		});
 		if (!restored) {
-			context.openWelcome(reopenError);
+			context.openWelcome(reopenError, startupNotice);
 		} else if (mainShell) {
 			if (rememberedActive && mainShell.findBookTab(rememberedActive)) {
 				mainShell.selectByRoot(rememberedActive);
 			} else {
 				windows.setActive(mainShell.tabItems().find((tab) => tab.active)?.root);
+			}
+			if (startupNotice) {
+				const activeId = mainShell.activeSenderId();
+				if (activeId !== undefined) {
+					initialNotices.set(activeId, startupNotice);
+					mainShell.activeWebContents()?.send(channels.notice, startupNotice);
+				}
 			}
 		}
 	});

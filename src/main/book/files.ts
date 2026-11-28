@@ -33,7 +33,8 @@ async function readDecoded(file: string): Promise<{ bytes: Buffer; raw: string }
 	try {
 		bytes = await readFile(file);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'ENOENT' || code === 'ENOTDIR') {
 			return undefined;
 		}
 		throw error;
@@ -87,7 +88,8 @@ export async function isDiskConflictCopy(
 	try {
 		return (await stat(join(root, candidate))).isFile();
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'ENOENT' || code === 'ENOTDIR') {
 			return false;
 		}
 		throw error;

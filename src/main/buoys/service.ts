@@ -126,7 +126,7 @@ export class Buoys {
 	}
 	async prepare(chapter: string, text: string): Promise<ChapterPosition> {
 		const at = await this.read(chapter, text);
-		if (at.buoyStatus !== 'missing' || !at.graph.leaves.length || bodyLength(text) >= 200) {
+		if (at.buoyStatus === 'corrupt' || at.file?.marks.length || !at.graph.leaves.length || bodyLength(text) >= 200) {
 			return at;
 		}
 		const before = this.index.library.previousChapters(chapter, 1)[0];
@@ -139,9 +139,12 @@ export class Buoys {
 		const file = await this.serial(async () => {
 			const loaded = await this.load(at.chapter);
 			if (loaded.status === 'corrupt') {
+				if (by === 'manual') {
+					throw new Error(zh.buoyCorrupt(buoyPath(bookPath(at.chapter))));
+				}
 				return undefined;
 			}
-			if (by === 'init' && loaded.status !== 'missing') {
+			if (by === 'init' && loaded.status === 'ok' && loaded.file.marks.length > 0) {
 				return loaded.file;
 			}
 			const now = loaded.status === 'ok' ? loaded.file : { version: BUOY_VERSION, chapter: at.chapter, marks: [] };
@@ -222,11 +225,14 @@ export class Buoys {
 		}
 		return answer.text;
 	}
-	private async commitAnswer(at: ChapterPosition, position: Position, by: MarkSource, text: string): Promise<boolean> {
+	private async commitAnswer(at: ChapterPosition, position: Position, by: MarkSource, text: string, manual = false): Promise<boolean> {
 		// Check and append under the same queue: a manual mark must never be overtaken by a model reply.
 		const changed = await this.serial(async () => {
 			const loaded = await this.load(at.chapter);
 			if (loaded.status === 'corrupt') {
+				if (manual) {
+					throw new Error(zh.buoyCorrupt(buoyPath(bookPath(at.chapter))));
+				}
 				return false;
 			}
 			const now = loaded.status === 'ok' ? loaded.file : undefined;
@@ -265,14 +271,17 @@ export class Buoys {
 			return;
 		}
 		const leaf = readRelocation(answer, at.graph);
-		return leaf ? this.commitAnswer(at, inNode(leaf), 'relocate', text) : false;
+		return leaf ? this.commitAnswer(at, inNode(leaf), 'relocate', text, manual) : false;
 	}
 	async act(chapter: string, action: BuoyAction, nodeId?: string): Promise<void> {
-		bookPath(chapter);
+		const normalized = bookPath(chapter);
 		if (!this.index.library.isChapter(chapter)) {
 			throw new Error(zh.buoyNoChapter);
 		}
 		const at = await this.read(chapter);
+		if (at.buoyStatus === 'corrupt') {
+			throw new Error(zh.buoyCorrupt(buoyPath(normalized)));
+		}
 		const text = await this.index.readText(chapter);
 		if (at.unreadable.length && ['forward', 'back', 'relocate'].includes(action)) {
 			throw new Error(zh.buoyUnreadable(at.unreadable));

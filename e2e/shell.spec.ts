@@ -4,7 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/p
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { resolveUserDataPath } from '../src/main/window/paths';
-import { firstContentPage, sendCommand, waitForContentPage } from './helpers';
+import { firstContentPage, sendCommand, tabBarPage, waitForContentPage, waitForWelcomePage } from './helpers';
 
 const chapter1 = '正文/第一卷 雾港/第一幕 来信/第1章 雾里来信.md';
 const chapter2 = '正文/第一卷 雾港/第一幕 来信/第2章 灯塔.md';
@@ -491,6 +491,125 @@ test('single confirmation dialog rule and blocking overlay lock shortcuts and ty
 		await expect(chap1Editor).not.toContainText('BlockedTyping');
 		await expect(chap1Editor).not.toContainText('挂起期间打字');
 		expect(await readFile(join(book, chapter1), 'utf8')).toBe(originalChap1);
+	} finally {
+		if (app) {
+			await app.close();
+			await exited;
+		}
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test('corrupt usage.json does not block launch, allows editing and saving, and preserves the file', async () => {
+	const root = await realpath(await mkdtemp(join(tmpdir(), 'novel-corrupt-usage-e2e-')));
+	const book = join(root, 'book');
+	const data = join(root, 'data');
+
+	await cp(resolve('examples'), book, { recursive: true });
+	await mkdir(join(data, 'usage'), { recursive: true });
+	const usageFile = join(data, 'usage/usage.json');
+	await writeFile(usageFile, '{');
+	await writeFile(
+		join(data, 'windows.json'),
+		JSON.stringify({
+			open: [book],
+			recent: [book],
+			books: { [book]: { tabs: [{ path: chapter2, anchor: 0, head: 0 }], active: chapter2 } },
+		}),
+	);
+	await writeFile(join(data, 'settings.json'), JSON.stringify({ enabled: false, 'snapshots.intervalMinutes': 0 }));
+
+	let app: ElectronApplication | undefined;
+	let exited: Promise<void> | undefined;
+	try {
+		app = await electron.launch({
+			env: cleanEnv(),
+			args: [resolve('dist/main/index.js'), '--test-mode', `--user-data-dir=${data}`],
+		});
+		exited = new Promise((done) => app!.process().once('exit', () => done()));
+
+		const page = await firstContentPage(app);
+		await page.waitForLoadState('domcontentloaded');
+		await expect(page.locator('.notice[role="alert"]')).toContainText('用量记录读取失败');
+		await page.getByRole('button', { name: '关闭提示', exact: true }).click();
+
+		const editor = page.locator('.editor:visible .cm-content');
+		await expect(editor).toContainText('林小满');
+		await editor.click();
+		await page.keyboard.press('Meta+ArrowDown');
+		await page.keyboard.insertText('坏账本下仍可编辑保存。');
+		await expect.poll(() => readFile(join(book, chapter2), 'utf8')).toContain('坏账本下仍可编辑保存。');
+		expect(await readFile(usageFile, 'utf8')).toBe('{');
+	} finally {
+		if (app) {
+			await app.close();
+			await exited;
+		}
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test('closing the last book keeps global usage report accessible from menu and status bar and returns to Welcome on close', async () => {
+	const root = await realpath(await mkdtemp(join(tmpdir(), 'novel-welcome-usage-e2e-')));
+	const book = join(root, 'fog-harbor');
+	const data = join(root, 'data');
+
+	await cp(resolve('examples'), book, { recursive: true });
+	await mkdir(data, { recursive: true });
+	await writeFile(join(data, 'windows.json'), JSON.stringify({ open: [book], recent: [book], books: {} }));
+	await writeFile(join(data, 'settings.json'), JSON.stringify({ enabled: false, 'snapshots.intervalMinutes': 0 }));
+
+	let app: ElectronApplication | undefined;
+	let exited: Promise<void> | undefined;
+	try {
+		app = await electron.launch({
+			env: cleanEnv(),
+			args: [resolve('dist/main/index.js'), '--test-mode', `--user-data-dir=${data}`],
+		});
+		exited = new Promise((done) => app!.process().once('exit', () => done()));
+
+		const tabs = await tabBarPage(app);
+		await tabs.waitForLoadState('domcontentloaded');
+		await firstContentPage(app);
+
+		// Close the last book tab -> Welcome tab appears.
+		const welcomeOpened = waitForWelcomePage(app);
+		await tabs.getByRole('button', { name: '关闭标签 fog-harbor', exact: true }).click();
+		const welcome = await welcomeOpened;
+		await welcome.waitForLoadState('domcontentloaded');
+		await expect(welcome.getByRole('button', { name: '打开文件夹', exact: true })).toBeVisible();
+
+		// Global usageReport menu item stays enabled while book-level items are disabled.
+		const menuState = await app.evaluate(({ Menu }) => {
+			const items = Menu.getApplicationMenu()!.items.flatMap((menu) => menu.submenu?.items ?? []);
+			return {
+				usageReport: items.find((item) => item.label === '用量和估算花费')?.enabled,
+				newChapter: items.find((item) => item.label === '新建章')?.enabled,
+				lastReport: items.find((item) => item.label === '上次发给模型的内容')?.enabled,
+			};
+		});
+		expect(menuState).toEqual({ usageReport: true, newChapter: false, lastReport: false });
+
+		// 1. Open global usage report from the application menu, then close via closeTab command -> back to Welcome.
+		await app.evaluate(({ Menu }) => {
+			const cont = Menu.getApplicationMenu()!.items.find((item) => item.label === '续写')!;
+			const usageItem = cont.submenu!.items.find((item) => item.label === '用量和估算花费')!;
+			usageItem.click(usageItem, undefined, {});
+		});
+		const reportView = welcome.locator('.report-view:visible');
+		await expect(reportView.locator('h1')).toHaveText('用量和估算花费');
+		await expect(reportView).toContainText('仅统计续写和大纲定位费用');
+
+		await sendCommand(app, 'closeTab');
+		await expect(reportView).toHaveCount(0);
+		await expect(welcome.getByRole('button', { name: '打开文件夹', exact: true })).toBeVisible();
+
+		// 2. Open global usage report from Welcome status bar, then close via tab close button -> back to Welcome.
+		await welcome.locator('.statusbar button').filter({ hasText: '今天 0 次' }).click();
+		await expect(reportView.locator('h1')).toHaveText('用量和估算花费');
+		await welcome.getByRole('button', { name: '关闭标签页 report:usage', exact: true }).click();
+		await expect(reportView).toHaveCount(0);
+		await expect(welcome.getByRole('button', { name: '打开文件夹', exact: true })).toBeVisible();
 	} finally {
 		if (app) {
 			await app.close();

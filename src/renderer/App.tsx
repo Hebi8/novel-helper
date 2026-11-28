@@ -346,7 +346,12 @@ export function App() {
 					}
 					return;
 				}
-				if (command !== 'flush' && command !== 'blur' && (modalOpenRef.current || !bookRootRef.current)) {
+				if (
+					command !== 'flush' &&
+					command !== 'blur' &&
+					(modalOpenRef.current ||
+						(!bookRootRef.current && command !== 'usageReport' && !(command === 'closeTab' && docs.sessionRef.current.tabs.length > 0)))
+				) {
 					return;
 				}
 				actionRef.current[command]();
@@ -506,7 +511,7 @@ export function App() {
 				) : book && openResult?.kind === 'empty' ? (
 					<div className="notice">{zh.empty}</div>
 				) : null}
-				{initial && book ? (
+				{initial && (book || session.tabs.length) ? (
 					<div className="workspace">
 						{book ? (
 							<LeftSidebar
@@ -600,7 +605,7 @@ export function App() {
 						dismiss={() => setOpenResult(undefined)}
 					/>
 				)}
-				{initial && book ? (
+				{initial ? (
 					<StatusBar
 						status={initial.usage}
 						document={active}

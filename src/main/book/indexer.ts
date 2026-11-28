@@ -45,7 +45,7 @@ const groupsFor = (settings: Settings) =>
 	] as const;
 
 function ignored(error: unknown): boolean {
-	return ['ENOENT', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '');
+	return ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '');
 }
 async function children(directory: string) {
 	try {
@@ -311,7 +311,11 @@ export class BookIndex {
 				this.pending.clear();
 				void this.enqueue(async () => {
 					for (const path of paths) {
-						await this.refreshPath(path);
+						try {
+							await this.refreshPath(path);
+						} catch (error) {
+							console.error(`Failed to refresh watched path ${path}:`, error);
+						}
 					}
 					if (!this.disposed) {
 						const book = this.book;
@@ -345,8 +349,7 @@ export class BookIndex {
 	}
 	async proseFiles(): Promise<string[]> {
 		const paths = await scanFiles(this.root, '');
-		const conflicts = new Set([...this.conflicts.keys(), ...findConflictCopies(paths, this.inICloud).map((item) => item.path)]);
-		return paths.filter((path) => !conflicts.has(path));
+		return paths.filter((path) => !this.conflicts.has(path));
 	}
 	async readText(path: string): Promise<string> {
 		return (await readDocument(join(this.root, path)))?.text ?? '';
@@ -461,10 +464,11 @@ export class BookIndex {
 			return;
 		}
 		const previous = this.contents.get(path);
-		const tracked = this.files.has(path) || this.contents.has(path) || this.opened.has(path);
+		const hadFile = this.files.has(path) || this.contents.has(path);
+		const tracked = hadFile || this.opened.has(path);
 		if (!content) {
 			this.remove(path);
-			if (notify && tracked) {
+			if (notify && hadFile) {
 				this.fileChanged({ path, text: '' });
 			}
 			return;
@@ -519,7 +523,8 @@ export class BookIndex {
 			return content && { path, content: content.text };
 		} catch (error) {
 			if (error instanceof FileFormatError || ignored(error)) {
-				if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code === 'ENOENT' || code === 'ENOTDIR') {
 					this.unreadableOutlines.delete(path);
 				} else {
 					this.unreadableOutlines.add(path);
@@ -566,17 +571,21 @@ export class BookIndex {
 				if (this.disposed) {
 					return;
 				}
-				if (path === MARKER_FILE) {
-					try {
-						const marker = await readAuxiliaryOptional(this.root, MARKER_FILE, this.inICloud);
-						this.marker = marker !== undefined ? parseMarker(marker) : undefined;
-					} catch {
-						// Ignore unreadable external edits to the marker file.
+				try {
+					if (path === MARKER_FILE) {
+						try {
+							const marker = await readAuxiliaryOptional(this.root, MARKER_FILE, this.inICloud);
+							this.marker = marker !== undefined ? parseMarker(marker) : undefined;
+						} catch {
+							// Ignore unreadable external edits to the marker file.
+						}
+					} else if (path.startsWith('.novel-helper/buoys/')) {
+						this.buoyVersion++;
+					} else if (visiblePath(path) && !insideSkippedFolder(path) && !skipsFolder(path)) {
+						await this.refreshPath(path);
 					}
-				} else if (path.startsWith('.novel-helper/buoys/')) {
-					this.buoyVersion++;
-				} else if (visiblePath(path) && !insideSkippedFolder(path) && !skipsFolder(path)) {
-					await this.refreshPath(path);
+				} catch (error) {
+					console.error(`Failed to refresh book path ${path}:`, error);
 				}
 			}
 			this.notify();

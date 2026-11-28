@@ -309,7 +309,16 @@ export function renderUsage(ledger: Ledger, now: Date, info: UsageInfo, t: Trans
 	);
 	out.push(`- ${info.rates ? t('{0}: {1}.', info.current, prices(info.rates, t)) : t('{0}: no known price, so no cost is counted. Set `novelHelper.usage.prices` to add one.', info.current)}`);
 	out.push(
-		`- ${info.dailyLimit > 0 ? t('Daily limit: {0}. Once today\'s estimated cost reaches it, automatic requests stop until tomorrow; Alt+\\ still works.', dollars(info.dailyLimit)) : t('Daily limit: none. Set `novelHelper.usage.dailyLimitUsd` to stop automatic requests once a day\'s estimated cost reaches it.')}`,
+		`- ${
+			info.dailyLimit > 0
+				? t(
+						"Daily limit: {0} (counts continuation and outline position only, excluding assistant estimates). Once today's estimated cost reaches it, automatic requests stop until tomorrow; Alt+\\ still works.",
+						dollars(info.dailyLimit),
+					)
+				: t(
+						"Daily limit: none (counts continuation and outline position only, excluding assistant estimates). Set `novelHelper.usage.dailyLimitUsd` to stop automatic requests once a day's estimated cost reaches it.",
+					)
+		}`,
 	);
 	out.push(`- ${t('The totals are kept on the machine the extension runs on, for this month and the last, and shared by all windows.')}`, '');
 	return out.join('\n');

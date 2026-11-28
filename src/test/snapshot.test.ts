@@ -1120,4 +1120,35 @@ describe('timed snapshots', () => {
 			deny.mock.restore();
 		}
 	});
+
+	test('repeated timed calls after timed.json corruption write zero new timed-objects', async () => {
+		// 1. Fresh store with corrupt timed.json from the start: 4 different versions write 0 blobs.
+		const fresh = story({ 'chapter.md': 'init' });
+		fs.mkdirSync(fresh.store.dir, { recursive: true });
+		const freshTimed = path.join(fresh.store.dir, 'timed.json');
+		fs.writeFileSync(freshTimed, '{');
+		for (const version of ['one', 'two', 'three', 'four']) {
+			fresh.write('chapter.md', version);
+			await assert.rejects(fresh.store.timed());
+		}
+		assert.equal(fs.readFileSync(freshTimed, 'utf8'), '{');
+		assert.deepEqual(await fresh.store.list(), []);
+		assert.equal(fs.existsSync(path.join(fresh.store.dir, 'timed-objects')), false);
+
+		// 2. Existing timed snapshot whose timed.json later corrupts: 4 different versions add 0 new blobs.
+		const existing = story({ 'chapter.md': 'v0' });
+		const seed = await existing.store.seed();
+		existing.write('chapter.md', 'v1');
+		await existing.store.timed(seed);
+		const beforeCount = existing.timedObjects();
+		assert.ok(beforeCount > 0);
+		const existingTimed = path.join(existing.store.dir, 'timed.json');
+		fs.writeFileSync(existingTimed, '{');
+		for (const version of ['one', 'two', 'three', 'four']) {
+			existing.write('chapter.md', version);
+			await assert.rejects(existing.store.timed());
+		}
+		assert.equal(fs.readFileSync(existingTimed, 'utf8'), '{');
+		assert.equal(existing.timedObjects(), beforeCount);
+	});
 });

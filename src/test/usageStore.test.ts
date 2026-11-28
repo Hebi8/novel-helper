@@ -162,4 +162,60 @@ describe('UsageStore', () => {
 			deny.mock.restore();
 		}
 	});
+
+	test('loadSafe reports corrupt usage.json without throwing while add still protects the corrupt file', async () => {
+		const dir = directory();
+		fs.mkdirSync(dir, { recursive: true });
+		const file = path.join(dir, 'usage.json');
+		fs.writeFileSync(file, '{');
+
+		const store = new UsageStore(dir);
+		const errors: unknown[] = [];
+		const ledger = await store.loadSafe((error) => errors.push(error));
+		assert.deepEqual(ledger, {});
+		assert.equal(errors.length, 1);
+		assert.ok(errors[0] instanceof SyntaxError);
+		assert.equal(fs.readFileSync(file, 'utf8'), '{');
+
+		await assert.rejects(store.add(MODEL, { input: 10, output: 5 }, 0.05));
+		assert.equal(fs.readFileSync(file, 'utf8'), '{');
+	});
+
+	test('a writer that loses the lock after writing its temporary file does not overwrite a newer entry', async () => {
+		const dir = directory();
+		const lock = path.join(dir, 'usage.lock');
+		const usage = new UsageStore(dir);
+		const realWriteFile = fsp.writeFile;
+		let reached!: () => void;
+		let resume!: () => void;
+		const paused = new Promise<void>((resolve) => (reached = resolve));
+		const gate = new Promise<void>((resolve) => (resume = resolve));
+		let armed = true;
+		const hold = mock.method(fsp, 'writeFile', async (...args: Parameters<typeof fsp.writeFile>) => {
+			const result = await realWriteFile(...args);
+			if (armed && path.basename(String(args[0])).startsWith('usage.json.')) {
+				armed = false;
+				reached();
+				await gate;
+			}
+			return result;
+		});
+		try {
+			const first = usage.add(MODEL, { input: 100, output: 10 }, 0.4);
+			await paused;
+			fs.utimesSync(lock, new Date(0), new Date(0));
+			await usage.add(MODEL, { input: 200, output: 20 }, 0.6);
+			resume();
+			await first;
+		} finally {
+			hold.mock.restore();
+			resume();
+		}
+		const seen = new UsageStore(dir);
+		await seen.load();
+		assert.equal(seen.today().requests, 2);
+		assert.equal(seen.today().input, 300);
+		assert.equal(seen.today().cost, 1);
+		assert.deepEqual(fs.readdirSync(dir), ['usage.json']);
+	});
 });

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import fs = require('node:fs/promises');
 import { describeBuoy } from '../shared/strings';
 import { test } from 'node:test';
@@ -855,4 +856,60 @@ test('Buoys.prepare preserves corrupt buoy JSON without overwriting it with an i
 	await writeFile(file, corrupt);
 	await f.buoys.prepare(chapter, '短正文');
 	assert.equal(await readFile(file, 'utf8'), corrupt);
+});
+
+test('Buoys.prepare initializes a valid buoy file with an empty marks array', async (t) => {
+	const f = await fixture(t);
+	const file = join(f.book, buoyPath(chapter));
+	await writeFile(file, JSON.stringify({ version: BUOY_VERSION, chapter, marks: [] }));
+	const [first, second] = await Promise.all([f.buoys.prepare(chapter, '新章'), f.buoys.prepare(chapter, '新章')]);
+	assert.equal(first.file?.marks.length, 1);
+	assert.equal(first.file?.marks[0].by, 'init');
+	assert.ok(first.position);
+	assert.equal(second.file?.marks.length, 1);
+	assert.equal((await f.marks()).marks.length, 1);
+});
+
+test('Buoys.act rejects corrupt buoy files with the file path before sending any model request', async (t) => {
+	const f = await fixture(t);
+	const rel = buoyPath(chapter);
+	const file = join(f.book, rel);
+	const leaf = (await f.index.outline()).leaves[0];
+	await writeFile(file, '{');
+
+	await assert.rejects(f.buoys.act(chapter, 'in', leaf.id), (error: unknown) => error instanceof Error && error.message.includes(rel));
+	assert.equal(await readFile(file, 'utf8'), '{');
+
+	await assert.rejects(f.buoys.act(chapter, 'relocate'), (error: unknown) => error instanceof Error && error.message.includes(rel));
+	assert.equal(f.requests.length, 0);
+	assert.equal(await readFile(file, 'utf8'), '{');
+});
+
+test('createLore leaves no partial target file on mid-write ENOSPC and succeeds after recovery', async (t) => {
+	const f = await fixture(t);
+	const lore = join(f.book, '人物', '探针.md');
+	const realWriteFile = fs.writeFile;
+	const spy = t.mock.method(fs, 'writeFile', async (...args: Parameters<typeof fs.writeFile>) => {
+		const target = String(args[0]);
+		if (target.startsWith(lore)) {
+			const data = Buffer.from(args[1] as string);
+			await realWriteFile(args[0], data.subarray(0, 6), args[2]);
+			throw Object.assign(new Error('partial write'), { code: 'ENOSPC' });
+		}
+		return realWriteFile(...args);
+	});
+	try {
+		await assert.rejects(createLore(f.index, '探针', '人物'), (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOSPC');
+		assert.equal(existsSync(lore), false);
+		assert.equal(
+			(await readdir(join(f.book, '人物'))).some((name) => name.endsWith('.tmp')),
+			false,
+		);
+	} finally {
+		spy.mock.restore();
+	}
+	const created = await createLore(f.index, '探针', '人物');
+	assert.equal(created, '人物/探针.md');
+	assert.equal(existsSync(lore), true);
+	assert.ok(f.index.library.entry(created));
 });

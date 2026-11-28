@@ -173,7 +173,7 @@ describe('renderUsage', () => {
 		const month = report.slice(report.indexOf('## This month (2026-11)'), report.indexOf('## How this is counted'));
 		assert.match(month, /\| anthropic\/claude-haiku-5-5 \| 3 \| 1400 \| 6000 \| 300 \| 120 \| \$0\.000298 \|/, 'October is not in it');
 		assert.match(report, /- anthropic · claude-haiku-5-5: input 0\.1, cache read 0\.01, cache write 0\.125, output 0\.5 \(US dollars per million tokens\)\./);
-		assert.match(report, /- Daily limit: none\./);
+		assert.match(report, /- Daily limit: none \(counts continuation and outline position only, excluding assistant estimates\)\./);
 	});
 
 	test('requests that find the position on the outline and assistant turns have rows of their own and sum into Total', () => {
@@ -202,6 +202,13 @@ describe('renderUsage', () => {
 		const report = renderUsage({}, now, { dailyLimit: 0.5, current: 'openaiCompatible · qwen' }, t);
 		assert.match(report, /## Today \(2026-11-12\)\n\nNo requests\.\n/);
 		assert.match(report, /- openaiCompatible · qwen: no known price, so no cost is counted\./);
-		assert.match(report, /- Daily limit: \$0\.5000\. Once today's estimated cost reaches it, automatic requests stop until tomorrow; Alt\+\\ still works\./);
+		assert.match(
+			report,
+			/- Daily limit: \$0\.5000 \(counts continuation and outline position only, excluding assistant estimates\)\. Once today's estimated cost reaches it, automatic requests stop until tomorrow; Alt\+\\ still works\./,
+		);
+		const zhWithLimit = renderUsage({}, now, { dailyLimit: 0.5, current: 'openaiCompatible · qwen' }, translateReport);
+		assert.ok(zhWithLimit.includes('日上限：$0.5000（仅统计续写和大纲定位费用，不含助手估算）。'));
+		const zhNoLimit = renderUsage({}, now, { dailyLimit: 0, current: 'openaiCompatible · qwen' }, translateReport);
+		assert.ok(zhNoLimit.includes('日上限：没有设（仅统计续写和大纲定位费用，不含助手估算）。'));
 	});
 });

@@ -98,6 +98,10 @@ export class CompletionService {
 	publish(): void {
 		this.onChanged(this.status());
 	}
+	reportProblem(message: string): void {
+		this.problem = message;
+		this.publish();
+	}
 	settingsChanged(): void {
 		this.problem = undefined;
 		this.missingKey = false;

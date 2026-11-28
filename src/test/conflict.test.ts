@@ -441,4 +441,32 @@ describe('conflict copy detection', () => {
 		const pkgHits = await searchBook(index, '仅存于依赖目录的关键词');
 		assert.equal(pkgHits.total, 0);
 	});
+
+	test('iCloud copies outside indexed roots remain discoverable in quickItems and searchBook when not listed in book.conflicts', async (t) => {
+		const root = await mkdtemp(join(tmpdir(), 'novel-conflict-aux-'));
+		const icloud = join(root, 'icloud');
+		const book = join(icloud, 'book');
+		await cp(resolve('examples'), book, { recursive: true });
+		t.after(() => rm(root, { recursive: true, force: true }));
+
+		const auxOriginal = 'notes/plan.md';
+		const auxCopy = 'notes/plan 2.md';
+		await mkdir(join(book, 'notes'), { recursive: true });
+		await writeFile(join(book, auxOriginal), 'first');
+		await writeFile(join(book, auxCopy), 'unique-from-second');
+
+		const index = new BookIndex(book, defaults, icloud);
+		t.after(() => index.dispose());
+		await index.load();
+
+		assert.equal(
+			index.book.conflicts.some((item) => item.path === auxCopy),
+			false,
+		);
+		assert.equal(
+			(await quickItems(index)).some((item) => item.path === auxCopy),
+			true,
+		);
+		assert.equal((await searchBook(index, 'unique-from-second')).total, 1);
+	});
 });
