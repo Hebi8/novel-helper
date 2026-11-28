@@ -62,7 +62,7 @@ export class DocumentSession {
 	documents = { current: new Map<string, DocumentModel>() };
 	handles = { current: new Map<string, EditorHandle>() };
 	private pendingOffsets = new Map<string, number>();
-	private opening = new Map<string, Promise<DocumentModel>>();
+	private opening = new Map<string, Promise<DocumentModel | undefined>>();
 	private closing = new Map<string, Promise<void>>();
 	private openIntent = 0;
 	private sessionTimer?: ReturnType<typeof setTimeout>;
@@ -112,7 +112,7 @@ export class DocumentSession {
 		this.notifyDocs();
 	};
 
-	private load = (path: string) => {
+	private load = (path: string): Promise<DocumentModel | undefined> => {
 		const existing = this.documents.current.get(path);
 		if (existing) {
 			return Promise.resolve(existing);
@@ -120,8 +120,11 @@ export class DocumentSession {
 		let pending = this.opening.get(path);
 		if (!pending) {
 			const kind = reportKind(path);
-			pending = (kind ? this.api.reports.get(kind).then((text) => ({ path, text })) : this.api.book.read(path))
+			pending = (kind ? this.api.reports.get(kind).then((text): DiskFile => ({ path, text })) : this.api.book.read(path))
 				.then((file) => {
+					if (file.missing) {
+						return undefined;
+					}
 					const model = new DocumentModel(path, file.text, this.api, kind !== undefined);
 					model.onChanged = this.notifyDocs;
 					this.documents.current.set(path, model);
@@ -176,11 +179,15 @@ export class DocumentSession {
 		if (closing) {
 			await closing;
 		}
-		let model: DocumentModel;
+		let model: DocumentModel | undefined;
 		try {
 			model = await this.load(path);
 		} catch (error) {
 			this.callbacks.onError(errorMessage(error));
+			return;
+		}
+		if (!model) {
+			this.callbacks.onError(zh.fileMissing);
 			return;
 		}
 		this.callbacks.onError('');
@@ -278,13 +285,17 @@ export class DocumentSession {
 		const current = this.sessionRef.current;
 		const index = current.tabs.findIndex((tab) => tab.path === path);
 		const tabs = current.tabs.filter((tab) => tab.path !== path);
-		this.persist({ tabs, active: current.active === path ? tabs[Math.min(index, tabs.length - 1)]?.path : current.active });
 		if (this.panesRef.current?.left === path || this.panesRef.current?.right === path) {
 			this.setSplit(undefined);
 		}
 		this.pendingOffsets.delete(path);
 		this.documents.current.delete(path);
 		model.dispose();
+		this.notifyDocs();
+		this.persist({
+			tabs,
+			active: current.active === path ? tabs[Math.min(Math.max(index, 0), tabs.length - 1)]?.path : current.active,
+		});
 	};
 
 	conflictBlockReason = (paths: readonly string[]): string | undefined => {
@@ -319,24 +330,36 @@ export class DocumentSession {
 		const loaded = await Promise.all(
 			value.tabs.map(async (tab) => {
 				try {
-					await this.load(tab.path);
-					return tab;
+					return (await this.load(tab.path)) ? tab : undefined;
 				} catch (error) {
 					this.callbacks.onError(errorMessage(error));
 					return undefined;
 				}
 			}),
 		);
-		const tabs = loaded.filter((tab): tab is SessionState['tabs'][number] => tab !== undefined);
+		const tabs = loaded.filter((tab): tab is SessionState['tabs'][number] => tab !== undefined && this.documents.current.has(tab.path));
 		const restored = { tabs, active: tabs.some((tab) => tab.path === value.active) ? value.active : tabs[0]?.path };
+		if (
+			this.panesRef.current &&
+			((this.panesRef.current.left && !tabs.some((tab) => tab.path === this.panesRef.current?.left)) ||
+				(this.panesRef.current.right && !tabs.some((tab) => tab.path === this.panesRef.current?.right)))
+		) {
+			this.setSplit(undefined);
+		}
 		this.sessionRef.current = restored;
 		this.callbacks.onSession(restored);
+		if (tabs.length !== value.tabs.length || restored.active !== value.active) {
+			this.scheduleSession();
+		}
 	};
 
 	external = (file: DiskFile) => {
 		const model = this.documents.current.get(file.path);
-		if (model?.external(file) === 'reload') {
+		const outcome = model?.external(file);
+		if (outcome === 'reload') {
 			this.handles.current.get(file.path)?.reload();
+		} else if (outcome === 'close') {
+			this.closeRemoved(file.path);
 		}
 	};
 

@@ -206,6 +206,8 @@ export class BookIndex {
 		paths.forEach((path) => this.files.add(path));
 		this.syncConflicts();
 		await Promise.all(paths.map((path) => this.updateFile(path, false)));
+		const extraOpened = [...this.opened].filter((path) => !this.files.has(path));
+		await Promise.all(extraOpened.map((path) => this.updateFile(path, false)));
 	}
 	conflictOriginalOf(path: string): string | undefined {
 		return this.conflicts.get(path);
@@ -356,22 +358,31 @@ export class BookIndex {
 	}
 	async read(path: string): Promise<DiskFile> {
 		const content = await readDocument(join(this.root, path));
-		this.opened.add(path);
-		if (content) {
-			this.lineEndings.set(path, content.lineEnding);
-			this.contents.set(path, content.text);
-			this.wordCounts.set(path, countWords(content.text));
+		if (!content) {
+			return { path, text: '', missing: true };
 		}
-		return { path, text: content?.text ?? '' };
+		this.opened.add(path);
+		this.lineEndings.set(path, content.lineEnding);
+		this.contents.set(path, content.text);
+		this.wordCounts.set(path, countWords(content.text));
+		return { path, text: content.text };
 	}
 	save(path: string, text: string, base: string, force = false): Promise<SaveResult> {
 		return this.enqueue(async () => {
 			const disk = await readDocument(join(this.root, path));
-			if (!force && disk?.text !== base) {
-				return { saved: false, disk: disk?.text ?? '' };
+			if (!disk && !force) {
+				return { saved: false, disk: '', missing: true };
+			}
+			if (disk && !force && disk.text !== base) {
+				return { saved: false, disk: disk.text };
+			}
+			const full = disk ? join(this.root, path) : await safePath(this.root, path);
+			if (!disk) {
+				await mkdir(dirname(full), { recursive: true });
 			}
 			const ending = disk?.lineEnding ?? this.lineEndings.get(path) ?? '\n';
-			await atomicWrite(join(this.root, path), text.replaceAll('\n', ending));
+			await atomicWrite(full, text.replaceAll('\n', ending));
+			this.opened.add(path);
 			this.lineEndings.set(path, ending);
 			this.contents.set(path, text);
 			this.wordCounts.set(path, countWords(text));
@@ -469,7 +480,7 @@ export class BookIndex {
 		if (!content) {
 			this.remove(path);
 			if (notify && hadFile) {
-				this.fileChanged({ path, text: '' });
+				this.fileChanged({ path, text: '', missing: true });
 			}
 			return;
 		}

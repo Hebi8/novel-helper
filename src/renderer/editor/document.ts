@@ -6,6 +6,7 @@ export class DocumentModel {
 	text: string;
 	base: string;
 	conflict?: string;
+	conflictMissing = false;
 	error?: string;
 	private cachedWords?: number;
 	private cachedBaseWords?: number;
@@ -76,7 +77,7 @@ export class DocumentModel {
 		}
 		this.publish();
 	}
-	external(file: DiskFile): 'reload' | 'conflict' {
+	external(file: DiskFile): 'reload' | 'conflict' | 'close' {
 		clearTimeout(this.timer);
 		this.diskRevision++;
 		if (file.error) {
@@ -85,8 +86,18 @@ export class DocumentModel {
 			return 'conflict';
 		}
 		this.error = undefined;
+		if (file.missing) {
+			if (this.dirty || this.composing || this.conflict !== undefined) {
+				this.conflict = '';
+				this.conflictMissing = true;
+				this.publish();
+				return 'conflict';
+			}
+			return 'close';
+		}
 		if (this.dirty || this.conflict !== undefined) {
 			this.conflict = file.text;
+			this.conflictMissing = false;
 			this.publish();
 			return 'conflict';
 		}
@@ -120,10 +131,12 @@ export class DocumentModel {
 					this.cachedBaseWords = text === this.text && this.cachedWords !== undefined ? this.cachedWords : savedWords;
 					if (revision === this.diskRevision) {
 						this.conflict = undefined;
+						this.conflictMissing = false;
 					}
 					this.error = undefined;
 				} else {
 					this.conflict = result.disk;
+					this.conflictMissing = Boolean(result.missing);
 				}
 			} catch (error) {
 				this.error = errorMessage(error);
@@ -133,9 +146,13 @@ export class DocumentModel {
 		return this.saving;
 	}
 	useDisk(): void {
-		this.text = this.base = this.conflict!;
+		if (this.conflictMissing || this.conflict === undefined) {
+			return;
+		}
+		this.text = this.base = this.conflict;
 		this.cachedWords = this.cachedBaseWords = undefined;
 		this.conflict = undefined;
+		this.conflictMissing = false;
 		this.publish();
 	}
 	dispose(): void {

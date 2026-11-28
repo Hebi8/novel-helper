@@ -214,9 +214,12 @@ test('file error messages omit transport prefixes', () => {
 
 function createSessionHarness(files: Record<string, string>, saveImpl?: AppAPI['book']['save'], flushedImpl?: (saved?: boolean) => void) {
 	let sessionState: SessionState = { tabs: [] };
+	let panesState: { left?: string; right?: string } | undefined;
+	let lastError = '';
 	const api = {
 		book: {
-			read: async (path: string) => ({ path, text: files[path] ?? '' }),
+			read: async (path: string) =>
+				Object.prototype.hasOwnProperty.call(files, path) ? { path, text: files[path] } : { path, text: '', missing: true },
 			save:
 				saveImpl ??
 				(async (path: string, text: string) => {
@@ -237,10 +240,14 @@ function createSessionHarness(files: Record<string, string>, saveImpl?: AppAPI['
 		onSession: (next) => {
 			sessionState = next;
 		},
-		onPanes: () => {},
-		onError: () => {},
+		onPanes: (next) => {
+			panesState = next;
+		},
+		onError: (err) => {
+			lastError = err;
+		},
 	});
-	return { session, api, getState: () => sessionState };
+	return { session, api, getState: () => sessionState, getPanes: () => panesState, getError: () => lastError };
 }
 
 test('DocumentSession.open merges from latest session across await save and honors last open intent', async () => {
@@ -447,6 +454,110 @@ test('flush and closeTab blur active LoreForm input and split editors so IME com
 	} finally {
 		(globalThis as { window?: unknown }).window = prevWindow;
 		(globalThis as { document?: unknown }).document = prevDocument;
+		session.dispose();
+	}
+});
+
+test('DocumentSession.restore skips missing files while keeping genuine empty files and clearing stale split panes', async () => {
+	const files: Record<string, string> = { '正文/empty.md': '', '正文/a.md': 'A' };
+	const { session, getState, getPanes, getError } = createSessionHarness(files);
+	try {
+		session.panesRef.current = { left: '正文/deleted.md', right: '正文/a.md' };
+		await session.restore({
+			tabs: [
+				{ path: '正文/deleted.md', anchor: 0, head: 0 },
+				{ path: '正文/empty.md', anchor: 0, head: 0 },
+				{ path: '正文/a.md', anchor: 1, head: 1 },
+			],
+			active: '正文/deleted.md',
+		});
+		assert.deepEqual(
+			getState().tabs.map((tab) => tab.path),
+			['正文/empty.md', '正文/a.md'],
+		);
+		assert.equal(getState().active, '正文/empty.md');
+		assert.equal(session.documents.current.has('正文/deleted.md'), false);
+		assert.equal(session.documents.current.get('正文/empty.md')?.text, '');
+		assert.equal(getPanes(), undefined);
+		assert.equal(getError(), '');
+
+		await session.open('正文/deleted.md');
+		assert.equal(session.documents.current.has('正文/deleted.md'), false);
+		assert.equal(getError(), '文件已不存在');
+	} finally {
+		session.dispose();
+	}
+});
+
+test('external deletes auto-close clean tabs, preserve dirty edits in missing conflict, and handle keep-mine vs discard', async () => {
+	const files: Record<string, string> = { 'clean.md': '干净', 'dirty.md': '原文', 'empty.md': '' };
+	const saves: Array<{ path: string; text: string; force?: boolean }> = [];
+	let missingOnSave = false;
+	const { session, getState } = createSessionHarness(files, async (path, text, _base, force) => {
+		saves.push({ path, text, force });
+		if (missingOnSave && !force) {
+			return { saved: false, disk: '', missing: true };
+		}
+		files[path] = text;
+		return { saved: true };
+	});
+	try {
+		await session.open('clean.md');
+		await session.open('dirty.md');
+		await session.open('empty.md');
+		session.toggleSplit();
+		assert.ok(session.panesRef.current);
+
+		// Deleting a clean tab closes it automatically without conflict.
+		session.external({ path: 'clean.md', text: '', missing: true });
+		assert.equal(session.documents.current.has('clean.md'), false);
+		assert.deepEqual(
+			getState().tabs.map((tab) => tab.path),
+			['dirty.md', 'empty.md'],
+		);
+
+		// Deleting a dirty tab keeps the user's text in missing-conflict mode.
+		const dirty = session.documents.current.get('dirty.md')!;
+		dirty.edit('未保存的正文');
+		session.external({ path: 'dirty.md', text: '', missing: true });
+		assert.equal(session.documents.current.has('dirty.md'), true);
+		assert.equal(dirty.text, '未保存的正文');
+		assert.equal(dirty.conflict, '');
+		assert.equal(dirty.conflictMissing, true);
+		assert.equal(dirty.blocksClose, true);
+
+		// Non-forced save and useDisk must not overwrite or wipe local text.
+		await dirty.save();
+		assert.equal(saves.length, 0);
+		dirty.useDisk();
+		assert.equal(dirty.text, '未保存的正文');
+		assert.equal(dirty.conflictMissing, true);
+
+		// Keep mine writes with force=true and clears missing conflict.
+		await dirty.save(true);
+		assert.deepEqual(saves, [{ path: 'dirty.md', text: '未保存的正文', force: true }]);
+		assert.equal(dirty.conflict, undefined);
+		assert.equal(dirty.conflictMissing, false);
+		assert.equal(dirty.dirty, false);
+
+		// If a deleted file returns missing on non-forced save, then reappears externally, conflict updates cleanly.
+		const empty = session.documents.current.get('empty.md')!;
+		empty.edit('补写一点');
+		missingOnSave = true;
+		await empty.save();
+		assert.equal(empty.conflictMissing, true);
+		session.external({ path: 'empty.md', text: '外部恢复' });
+		assert.equal(empty.conflictMissing, false);
+		assert.equal(empty.conflict, '外部恢复');
+
+		// Discarding a deleted dirty tab closes it without writing.
+		empty.external({ path: 'empty.md', text: '', missing: true });
+		assert.equal(empty.conflictMissing, true);
+		const saveCountBefore = saves.length;
+		session.closeRemoved('empty.md');
+		assert.equal(session.documents.current.has('empty.md'), false);
+		assert.equal(saves.length, saveCountBefore);
+	} finally {
 		session.dispose();
 	}
 });

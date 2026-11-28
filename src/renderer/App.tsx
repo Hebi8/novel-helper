@@ -575,6 +575,7 @@ export function App() {
 											nextRequestId={docs.nextRequestId}
 											ready={(handle) => docs.registerHandle(tab.path, handle)}
 											cursor={(anchor, head, isFocused, counts) => docs.cursor(tab.path, anchor, head, isFocused, counts)}
+											close={() => docs.closeRemoved(tab.path)}
 										/>
 									);
 								})}

@@ -152,6 +152,7 @@ interface Props {
 	nextRequestId(): number;
 	ready(handle?: EditorHandle): void;
 	cursor(anchor: number, head: number, focused?: boolean, counts?: EditorWordCounts): void;
+	close(): void;
 }
 export function Editor({
 	document: model,
@@ -162,6 +163,7 @@ export function Editor({
 	limited,
 	ready,
 	cursor,
+	close,
 	nextRequestId,
 	visible = active,
 	focused,
@@ -457,7 +459,7 @@ export function Editor({
 				} as CSSProperties
 			}
 		>
-			<ConflictBar document={model} reload={() => handle.current?.reload()} />
+			<ConflictBar document={model} reload={() => handle.current?.reload()} close={close} />
 			{formActive && formData ? (
 				<LoreForm
 					title={title}

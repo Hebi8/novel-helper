@@ -57,6 +57,7 @@ export interface SessionState {
 }
 export interface DiskFile {
 	error?: string;
+	missing?: boolean;
 	path: string;
 	text: string;
 }
@@ -64,7 +65,7 @@ export interface WordsSnapshot {
 	todayWords: number;
 	chapterWords: Record<string, number>;
 }
-export type SaveResult = { saved: true } | { saved: false; disk: string };
+export type SaveResult = { saved: true } | { saved: false; disk: string; missing?: boolean };
 export interface AppInfo {
 	appName: string;
 	version: string;

@@ -2,27 +2,29 @@ import { useDocument } from './useDocument';
 import type { DocumentModel } from './document';
 import { zh } from '../../shared/strings';
 import { showConflictDiff } from '../assistant/events';
-export function ConflictBar({ document, reload }: { document?: DocumentModel; reload(): void }) {
+export function ConflictBar({ document, reload, close }: { document?: DocumentModel; reload(): void; close(): void }) {
 	useDocument(document);
 	return (
 		<>
 			{document?.conflict !== undefined ? (
 				<div className="notice" role="alert">
-					<span>{zh.conflict}</span>
-					<button
-						onClick={() =>
-							showConflictDiff({
-								path: document.path,
-								before: document.text,
-								after: document.conflict!,
-								canOpen: false,
-								beforeLabel: zh.assistantMine,
-								afterLabel: zh.assistantDisk,
-							})
-						}
-					>
-						{zh.assistantDiff}
-					</button>
+					<span>{document.conflictMissing ? zh.conflictDeleted : zh.conflict}</span>
+					{!document.conflictMissing ? (
+						<button
+							onClick={() =>
+								showConflictDiff({
+									path: document.path,
+									before: document.text,
+									after: document.conflict!,
+									canOpen: false,
+									beforeLabel: zh.assistantMine,
+									afterLabel: zh.assistantDisk,
+								})
+							}
+						>
+							{zh.assistantDiff}
+						</button>
+					) : null}
 					<button
 						onClick={() => {
 							void document.save(true);
@@ -30,14 +32,18 @@ export function ConflictBar({ document, reload }: { document?: DocumentModel; re
 					>
 						{zh.keepMine}
 					</button>
-					<button
-						onClick={() => {
-							document.useDisk();
-							reload();
-						}}
-					>
-						{zh.useDisk}
-					</button>
+					{document.conflictMissing ? (
+						<button onClick={close}>{zh.discardAndClose}</button>
+					) : (
+						<button
+							onClick={() => {
+								document.useDisk();
+								reload();
+							}}
+						>
+							{zh.useDisk}
+						</button>
+					)}
 				</div>
 			) : null}
 			{document?.error ? (

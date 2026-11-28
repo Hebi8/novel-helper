@@ -215,7 +215,7 @@ test('deleting and restoring an opened file emits both changes and restores the 
 	index.start();
 	const removed = new Promise<void>((resolve) => {
 		index.onFileChanged((file) => {
-			if (file.path === chapter && file.text === '') {
+			if (file.path === chapter && file.text === '' && file.missing === true) {
 				resolve();
 			}
 		});
@@ -676,7 +676,7 @@ test('BookIndex.refreshPaths handles ENOTDIR when a directory becomes a file and
 			broadcasts++;
 		});
 		assert.equal(broadcasts, 1);
-		assert.deepEqual(removed, [{ path: 'aux/old.md', text: '' }]);
+		assert.deepEqual(removed, [{ path: 'aux/old.md', text: '', missing: true }]);
 		const graph = await index.outline();
 		assert.equal(graph.nodes.has('大纲/new.md'), true);
 		assert.equal(
@@ -780,4 +780,48 @@ test('buildMenuTemplate enables global usageReport without a focused book, disab
 		]),
 		['雾港', '北境'],
 	);
+});
+
+test('BookIndex distinguishes missing files from empty files and recreates missing parents only on forced save', async (t) => {
+	const { root, book, index } = await fixture(t);
+	const emptyChapter = '正文/空章.md';
+	await writeFile(join(book, emptyChapter), '');
+	const emptyFile = await index.read(emptyChapter);
+	assert.deepEqual(emptyFile, { path: emptyChapter, text: '' });
+	assert.equal(emptyFile.missing, undefined);
+
+	const missingAux = 'notes-never-created.md';
+	const missingFile = await index.read(missingAux);
+	assert.deepEqual(missingFile, { path: missingAux, text: '', missing: true });
+
+	// Reading a missing auxiliary file must not track it as opened.
+	const emit = simulatedWatcher(t, index);
+	const events: DiskFile[] = [];
+	index.onFileChanged((file) => events.push(file));
+	await writeFile(join(book, missingAux), 'later');
+	await emit([missingAux, chapter]);
+	assert.deepEqual(events, []);
+
+	// Non-forced save on a deleted empty file must report missing instead of recreating or matching base "".
+	await rm(join(book, emptyChapter));
+	assert.deepEqual(await index.save(emptyChapter, '新内容', '', false), { saved: false, disk: '', missing: true });
+	assert.equal(nativeFs.existsSync(join(book, emptyChapter)), false);
+
+	// Forced save recreates deleted parent directories safely and re-indexes the chapter.
+	const nested = '正文/被删卷/第1章 重建.md';
+	await mkdir(join(book, '正文/被删卷'), { recursive: true });
+	await writeFile(join(book, nested), '旧内容');
+	await index.read(nested);
+	await rm(join(book, '正文/被删卷'), { recursive: true });
+	assert.deepEqual(await index.save(nested, '留下的正文', '旧内容', false), { saved: false, disk: '', missing: true });
+	assert.deepEqual(await index.save(nested, '留下的正文', '旧内容', true), { saved: true });
+	assert.equal(await readFile(join(book, nested), 'utf8'), '留下的正文');
+	assert.equal(index.library.isChapter(nested), true);
+
+	// Forced save rejects symlinks outside the book root.
+	const outsideDir = join(root, 'outside');
+	await mkdir(outsideDir, { recursive: true });
+	await fs.symlink(outsideDir, join(book, '正文/外链卷'));
+	await assert.rejects(index.save('正文/外链卷/逃逸.md', '内容', '', true), /符号链接/);
+	assert.equal(nativeFs.existsSync(join(outsideDir, '逃逸.md')), false);
 });

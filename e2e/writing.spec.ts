@@ -1,5 +1,6 @@
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
-import { cp, mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, writeFile, readFile, realpath, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fakeServer, stream, openaiText, OPENAI_END } from '../src/test/fakeServer';
@@ -186,4 +187,93 @@ test('unreadable chapters stay visible and opening errors can be dismissed or cl
 			.click();
 		await expect(page.getByRole('alert')).toHaveCount(0);
 	});
+});
+
+test('startup restore skips deleted tabs while preserving empty files, and external deletes auto-close clean tabs or prompt on dirty tabs', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'novel-e2e-missing-'));
+	const book = join(root, 'book');
+	const data = join(root, 'data');
+	await cp(resolve('examples'), book, { recursive: true });
+	await mkdir(data);
+	const emptyPath = '正文/空章.md';
+	const nestedDir = '正文/临时卷';
+	const nestedPath = `${nestedDir}/第1章 临时.md`;
+	await writeFile(join(book, emptyPath), '');
+	await mkdir(join(book, nestedDir), { recursive: true });
+	await writeFile(join(book, nestedPath), '临时原文。');
+	const realBook = await realpath(book);
+	await writeFile(
+		join(data, 'windows.json'),
+		JSON.stringify({
+			open: [realBook],
+			recent: [realBook],
+			books: {
+				[realBook]: {
+					tabs: [
+						{ path: '正文/已删章节.md', anchor: 0, head: 0 },
+						{ path: emptyPath, anchor: 0, head: 0 },
+						{ path: nestedPath, anchor: 0, head: 0 },
+					],
+					active: '正文/已删章节.md',
+				},
+			},
+		}),
+	);
+	await writeFile(join(data, 'settings.json'), JSON.stringify({ enabled: false }));
+	const launchEnv = Object.fromEntries(
+		Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && entry[0] !== 'ELECTRON_RUN_AS_NODE'),
+	);
+	let app: ElectronApplication | undefined;
+	let exited: Promise<void> | undefined;
+	try {
+		app = await electron.launch({ env: launchEnv, args: [resolve('dist/main/index.js'), '--test-mode', `--user-data-dir=${data}`] });
+		exited = new Promise((resolve) => app!.process().once('exit', () => resolve()));
+		const page = await firstContentPage(app);
+		await page.waitForLoadState('domcontentloaded');
+
+		// Deleted tab is skipped on restore; genuine 0-byte empty file and existing nested chapter stay open.
+		const tabs = page.getByRole('tablist');
+		await expect(tabs.getByRole('tab').filter({ hasText: '已删章节' })).toHaveCount(0);
+		await expect(tabs.getByRole('tab').filter({ hasText: '空章' })).toBeVisible();
+		await expect(tabs.getByRole('tab').filter({ hasText: '第1章 临时' })).toBeVisible();
+
+		// External deletion of a clean tab closes it automatically.
+		await rm(join(book, emptyPath));
+		await expect(tabs.getByRole('tab').filter({ hasText: '空章' })).toHaveCount(0);
+
+		// External deletion of a dirty tab + its parent folder preserves text and prompts Keep Mine vs Discard.
+		await tabs.getByRole('tab').filter({ hasText: '第1章 临时' }).click();
+		const editor = page.locator('.editor:visible .cm-content');
+		await expect(editor).toContainText('临时原文。');
+		await editor.click();
+		await page.keyboard.press('Meta+ArrowDown');
+		await page.keyboard.insertText('还没保存的新句子。');
+		await rm(join(book, nestedDir), { recursive: true });
+
+		const conflictBar = page.locator('.notice[role="alert"]').filter({ hasText: '磁盘上的文件已被删除' });
+		await expect(conflictBar).toBeVisible();
+		await expect(conflictBar.getByRole('button', { name: '用磁盘的', exact: true })).toHaveCount(0);
+		await expect(editor).toContainText('还没保存的新句子。');
+
+		// Clicking Keep Mine recreates the missing parent directory and saves the preserved text.
+		await conflictBar.getByRole('button', { name: '留我的', exact: true }).click();
+		await expect(conflictBar).toHaveCount(0);
+		await expect.poll(() => readFile(join(book, nestedPath), 'utf8')).toBe('临时原文。还没保存的新句子。');
+
+		// Deleting again while dirty and clicking Discard closes the tab without recreating the file.
+		await editor.click();
+		await page.keyboard.press('Meta+ArrowDown');
+		await page.keyboard.insertText('这次放弃。');
+		await rm(join(book, nestedPath));
+		await expect(conflictBar).toBeVisible();
+		await conflictBar.getByRole('button', { name: '放弃并关闭', exact: true }).click();
+		await expect(tabs.getByRole('tab').filter({ hasText: '第1章 临时' })).toHaveCount(0);
+		expect(existsSync(join(book, nestedPath))).toBe(false);
+	} finally {
+		if (app) {
+			await app.close();
+			await exited;
+		}
+		await rm(root, { recursive: true, force: true });
+	}
 });
