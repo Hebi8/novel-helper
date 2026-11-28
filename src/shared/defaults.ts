@@ -57,3 +57,52 @@ export const defaults = {
 };
 export type Settings = typeof defaults;
 export type SettingKey = keyof Settings;
+
+/** Settings that affect ghost-text continuations, outline positioning, prompt context or usage limits. */
+export const COMPLETION_SETTING_KEYS: readonly SettingKey[] = [
+	'enabled',
+	'trigger',
+	'debounceMs',
+	'maxSuggestionChars',
+	'provider',
+	'anthropic.model',
+	'openai.model',
+	'deepseek.model',
+	'gemini.model',
+	'openaiCompatible.baseUrl',
+	'openaiCompatible.model',
+	'extraRequestBody',
+	'usage.prices',
+	'usage.dailyLimitUsd',
+	'files.lore',
+	'files.chapters',
+	'files.outlines',
+	'files.summaries',
+	'files.bookNames',
+	'context.beforeChars',
+	'context.afterChars',
+	'context.alwaysChars',
+	'context.matchedChars',
+	'context.entryChars',
+	'context.bookOutlineChars',
+	'context.levelOutlineChars',
+	'context.outlineChars',
+	'context.nextNodeChars',
+	'position.updateChars',
+	'context.previousChapters',
+	'context.previousChapterChars',
+];
+
+const COMPLETION_SETTING_KEY_SET = new Set<SettingKey>(COMPLETION_SETTING_KEYS);
+
+export function isCompletionSettingKey(key: SettingKey): boolean {
+	return COMPLETION_SETTING_KEY_SET.has(key);
+}
+
+export function completionSettingsKey(settings: Settings): string {
+	return JSON.stringify(COMPLETION_SETTING_KEYS.map((key) => settings[key]));
+}
+
+export function assistantSettingsKey(settings: Settings): string {
+	return JSON.stringify([settings['assistant.agent'], settings['assistant.command'], settings['assistant.args']]);
+}

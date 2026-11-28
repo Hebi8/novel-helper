@@ -505,15 +505,15 @@ test('closing window locks all views and new-tab entry points, unlocks on cancel
 		expect(await editorB.innerText()).not.toContain('趁B保存改B');
 
 		// Attempting to open C via Cmd+O, Recent menu, ＋ menu, or book.open is blocked.
-		const menuDisabled = await app.evaluate(({ Menu }, cRoot) => {
+		const menuDisabled = await app.evaluate(({ Menu }) => {
 			const fileMenu = Menu.getApplicationMenu()!.items.find((item) => item.label === '文件')!;
 			const openItem = fileMenu.submenu!.items.find((item) => item.label === '打开…')!;
 			const recentItem = fileMenu.submenu!.items.find((item) => item.label === '最近打开')!;
-			const recentC = recentItem.submenu!.items.find((item) => item.label === cRoot)!;
+			const recentC = recentItem.submenu!.items.find((item) => item.label === '北境')!;
 			openItem.click(openItem, undefined, {});
 			recentC.click(recentC, undefined, {});
 			return { openEnabled: openItem.enabled, recentEnabled: recentItem.enabled, recentCEnabled: recentC.enabled };
-		}, bookC);
+		});
 		expect(menuDisabled).toEqual({ openEnabled: false, recentEnabled: false, recentCEnabled: false });
 
 		const plusData = await tabs.evaluate(() => window.novel.tabs.openMenu());

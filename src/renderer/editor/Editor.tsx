@@ -15,6 +15,7 @@ import { commitLoreField, diffFrontmatterPrefix, inspectLoreForm } from '../../c
 import { groupLore } from '../../core/loreGroups';
 import { frontmatterLength, stem } from '../../core/text';
 import type { Settings, TabState } from '../../shared/api';
+import { completionSettingsKey } from '../../shared/defaults';
 import { LINE_HEIGHT_VALUES } from '../../shared/settings';
 import type { DocumentModel } from './document';
 import { createProse, wordCountsAt, type EditorWordCounts } from './prose';
@@ -351,16 +352,19 @@ export function Editor({
 		}
 		view.requestMeasure();
 	}, [formActive]);
+	const completionKey = completionSettingsKey(settings);
 	useEffect(() => {
 		handle.current?.ghost.settings(
 			settings.enabled && !model.readOnly,
 			settings.trigger === 'auto',
 			limited,
 			settings.debounceMs,
-			JSON.stringify(settings),
+			completionKey,
 		);
+	}, [settings.enabled, settings.trigger, settings.debounceMs, model.readOnly, limited, completionKey]);
+	useEffect(() => {
 		handle.current?.view.requestMeasure();
-	}, [settings, limited]);
+	}, [settings]);
 	useEffect(() => {
 		if (active) {
 			handle.current?.view.requestMeasure();

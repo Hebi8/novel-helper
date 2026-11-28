@@ -5,7 +5,7 @@ import type { CompletionService } from './completion/service';
 import type { BookIndex } from './book/indexer';
 import type { WindowStore } from './window/state';
 import type { BookSnapshots } from './assistant/snapshots';
-import type { BookTabItem, MenuCommand, OpenResult, TabBarState } from '../shared/api';
+import type { BookTabItem, ListedBook, MenuCommand, OpenResult, TabBarState } from '../shared/api';
 export interface OpenBookOptions {
 	notice?: string;
 	replaceRecent?: string;
@@ -33,6 +33,8 @@ export interface MainContext {
 	windows: WindowStore;
 	snapshots: BookSnapshots;
 	bookFor(event: IpcMainInvokeEvent): BookIndex | undefined;
+	bookByRoot(root: string): BookIndex | undefined;
+	recentBooks(): ListedBook[];
 	onBookClosed(cleanup: (root: string) => void | Promise<void>): void;
 	windowFor(event: Pick<IpcMainInvokeEvent, 'sender'>): BrowserWindow;
 	mainWindow(): BrowserWindow | undefined;

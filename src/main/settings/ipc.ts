@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { channels, type SettingKey, type Settings } from '../../shared/api';
+import { isCompletionSettingKey } from '../../shared/defaults';
 import type { MainContext } from '../context';
 import { notifyAssistantSettingsChanged } from '../assistant/ipc';
 import { ICLOUD_BOOKS_FOLDER, icloudBooksRoot, isICloudDriveAvailable } from '../book/icloud';
@@ -30,7 +31,9 @@ export function registerSettings(ctx: MainContext): void {
 		if (key.startsWith('assistant.')) {
 			notifyAssistantSettingsChanged();
 		}
-		ctx.completion.settingsChanged();
+		if (isCompletionSettingKey(key)) {
+			ctx.completion.settingsChanged();
+		}
 		ctx.broadcast(channels.settingsChanged, ctx.settings.get());
 	});
 	ipcMain.handle(channels.settingsOpen, () => ctx.openSettings());

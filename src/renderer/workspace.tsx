@@ -16,6 +16,8 @@ export interface Workspace {
 	settings: Settings;
 	session: SessionState;
 	current(): EditorSnapshot | undefined;
+	subscribeCursor(listener: () => void): () => void;
+	subscribeDocs(listener: () => void): () => void;
 	open(path: string, options?: OpenOptions): Promise<void>;
 	openConflict(path: string): void;
 	reference: ReferenceData;

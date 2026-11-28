@@ -4,7 +4,7 @@ import type { FieldValue } from '../../core/frontmatter';
 import type { MainContext } from '../context';
 import { bookPath } from '../book/paths';
 import { createLore, openCompanion, quickItems, referenceData, setLoreField } from './service';
-import { onAssistantReverted, onAssistantTurnEnded } from '../assistant/events';
+import { onAssistantReverted, onAssistantTurnEnded, type AssistantFilesChanged } from '../assistant/events';
 export function registerReference(ctx: MainContext): void {
 	ipcMain.handle(channels.referenceGet, (event) => referenceData(ctx.bookFor(event)!));
 	ipcMain.handle(channels.loreSet, (event, path: string, field: 'always' | 'aliases' | 'type', value: FieldValue) => {
@@ -29,8 +29,17 @@ export function registerReference(ctx: MainContext): void {
 	ipcMain.handle(channels.reportGet, (event, kind: ReportKind) => ctx.completion.report(String(event.sender.id), kind));
 	ctx.completion.onPositionChanged = (root) => ctx.broadcast(channels.buoyChanged, root);
 	ctx.completion.onReportChanged = () => ctx.broadcast(channels.reportChanged, undefined);
-	// The assistant and going back to a snapshot write buoy files directly, so what is shown of them is read again.
-	onAssistantTurnEnded(({ root }) => ctx.broadcast(channels.buoyChanged, root));
-	onAssistantReverted(({ root }) => ctx.broadcast(channels.buoyChanged, root));
+	// The assistant and going back to a snapshot write outlines and buoy files directly, so refresh the index before broadcasting.
+	const notifyBuoys = ({ root, changes }: AssistantFilesChanged) => {
+		const book = ctx.bookByRoot(root);
+		const paths = changes.map((change) => change.path);
+		if (book && paths.length) {
+			void book.refreshPaths(paths).finally(() => ctx.broadcast(channels.buoyChanged, root));
+		} else {
+			ctx.broadcast(channels.buoyChanged, root);
+		}
+	};
+	onAssistantTurnEnded(notifyBuoys);
+	onAssistantReverted(notifyBuoys);
 	ctx.onBookClosed((root) => ctx.completion.closeBook(root));
 }

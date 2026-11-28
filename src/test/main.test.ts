@@ -15,10 +15,15 @@ import { cp, mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BookIndex, findStories } from '../main/book/indexer';
+import { BookWordsService } from '../main/book/words';
 import { atomicWrite } from '../main/book/files';
 import { SettingsStore } from '../main/settings/store';
 import { CompletionService } from '../main/completion/service';
+import { buildTabItems, TabBarTracker } from '../main/window/tabBarState';
 import { UsageStore } from '../storage/usageStore';
+import { WordCountStore } from '../storage/wordCountStore';
+import { assistantSettingsKey, completionSettingsKey, defaults, isCompletionSettingKey } from '../shared/defaults';
+import type { MainContext } from '../main/context';
 import { fakeServer, stream, openaiText, OPENAI_END, openaiUsage, sleep } from './fakeServer';
 const chapter = '正文/第一卷 雾港/第一幕 来信/第2章 灯塔.md';
 async function fixture(t: { after(fn: () => Promise<void> | void): void }) {
@@ -475,4 +480,173 @@ test('WindowStore tracks active book tab, replaces open books in place, and upda
 	const afterClose = new WindowStore(root);
 	assert.deepEqual(afterClose.value.open, ['/books/a', '/books/c']);
 	assert.equal(afterClose.value.active, '/books/c');
+});
+
+test('BookWordsService registers one onBookClosed callback across repeated book open/close cycles', async (t) => {
+	const { root, book } = await fixture(t);
+	const settings = new SettingsStore(join(root, 'data'));
+	const closedCallbacks: Array<(root: string) => void | Promise<void>> = [];
+	const ctx = {
+		settings,
+		onBookClosed: (cb: (root: string) => void | Promise<void>) => {
+			closedCallbacks.push(cb);
+		},
+		broadcast: () => {},
+	} as unknown as MainContext;
+
+	const words = new BookWordsService(new WordCountStore(join(root, 'words')));
+	t.after(() => words.dispose());
+	words.register(ctx);
+	words.register(ctx);
+	assert.equal(closedCallbacks.length, 1);
+
+	for (let i = 0; i < 3; i++) {
+		const idx = new BookIndex(book);
+		await idx.load();
+		words.ensure(idx, ctx);
+		assert.equal(words.hasActive(book), true);
+		idx.dispose();
+		for (const cb of closedCallbacks) {
+			await cb(book);
+		}
+		assert.equal(words.hasActive(book), false);
+	}
+	assert.equal(closedCallbacks.length, 1);
+});
+
+test('CompletionService.disposeOwner cancels in-flight requests and clears runs and lastShown caches', async (t) => {
+	const { root, index } = await fixture(t);
+	let requestCount = 0;
+	let startedPending!: () => void;
+	const sawPending = new Promise<void>((resolve) => {
+		startedPending = resolve;
+	});
+	const server = await fakeServer(async (res) => {
+		requestCount++;
+		if (requestCount === 2) {
+			res.writeHead(200, { 'content-type': 'text/event-stream' });
+			res.write(openaiText('未完'));
+			startedPending();
+			await new Promise<void>((resolve) => res.on('close', resolve));
+			return;
+		}
+		stream(res, [openaiText('门后传来脚步声。'), openaiUsage({ prompt_tokens: 20, completion_tokens: 5 }), OPENAI_END]);
+	});
+	t.after(() => server.close());
+	const settings = new SettingsStore(join(root, 'data'));
+	settings.set('provider', 'openaiCompatible');
+	settings.set('openaiCompatible.baseUrl', server.baseUrl);
+	settings.set('openaiCompatible.model', 'test');
+	const usage = new UsageStore(join(root, 'usage'));
+	await usage.load();
+	const service = new CompletionService(settings, usage, () => undefined);
+	const text = (await index.read(chapter)).text;
+	const input = { id: 1, path: chapter, text, offset: text.length, manual: false };
+
+	assert.equal((await service.request('tab-1', index, input)).status, 'ok');
+	assert.match(await service.report('tab-1', 'report'), /门后传来脚步声/);
+	// Second identical request hits lastShown cache without hitting server.
+	assert.equal((await service.request('tab-1', index, { ...input, id: 2 })).status, 'ok');
+	assert.equal(requestCount, 1);
+
+	// Start a hanging manual request, then disposeOwner('tab-1').
+	const inflight = service.request('tab-1', index, { ...input, id: 3, manual: true });
+	await sawPending;
+	service.disposeOwner('tab-1');
+	assert.equal((await inflight).status, 'cancelled');
+	await service.drain('tab-1');
+
+	// Run record cleared (empty Chinese report) and lastShown cleared (identical auto request hits server again).
+	assert.doesNotMatch(await service.report('tab-1', 'report'), /门后传来脚步声/);
+	assert.equal((await service.request('tab-1', index, { ...input, id: 4 })).status, 'ok');
+	assert.equal(requestCount, 3);
+	await service.drain();
+});
+
+test('lightweight book title and TabBarTracker skip tree rebuilds and menu refreshes when title is unchanged', async (t) => {
+	const { root, index } = await fixture(t);
+	const secondRoot = join(root, 'book-two');
+	await cp(resolve('examples'), secondRoot, { recursive: true });
+	const second = new BookIndex(secondRoot);
+	await second.load();
+	t.after(() => second.dispose());
+
+	const treeOne = t.mock.method(index.library, 'tree');
+	const treeTwo = t.mock.method(second.library, 'tree');
+	const tabs = [
+		{ id: 1, index },
+		{ id: 2, index: second },
+	];
+	const state = () => ({ tabs: buildTabItems(tabs, 1, '欢迎'), locked: false, theme: 'system' as const });
+	const tracker = new TabBarTracker();
+	tracker.record(state());
+	assert.equal(treeOne.mock.callCount(), 0);
+	assert.equal(treeTwo.mock.callCount(), 0);
+
+	let menuRefreshes = 0;
+	index.onChanged(() => {
+		if (tracker.changed(state())) {
+			menuRefreshes++;
+		}
+	});
+
+	// Saving a chapter notifies bookChanged for book 1 only: book 2's tree is never built and menu does not rebuild.
+	const original = (await index.read(chapter)).text;
+	await index.save(chapter, original + '新的一句。', original);
+	assert.equal(treeTwo.mock.callCount(), 0);
+	assert.equal(menuRefreshes, 0);
+
+	// Renaming book 1 changes its title: menu refreshes once while book 2's tree is still untouched.
+	await index.setTitle('雾港新标题');
+	assert.equal(index.title, '雾港新标题');
+	assert.equal(treeTwo.mock.callCount(), 0);
+	assert.equal(menuRefreshes, 1);
+});
+
+test('setting change classification separates completion, appearance/editor/snapshot and assistant domains', () => {
+	assert.equal(isCompletionSettingKey('appearance.theme'), false);
+	assert.equal(isCompletionSettingKey('editor.fontSize'), false);
+	assert.equal(isCompletionSettingKey('editor.dayStartHour'), false);
+	assert.equal(isCompletionSettingKey('snapshots.intervalMinutes'), false);
+	assert.equal(isCompletionSettingKey('assistant.agent'), false);
+
+	assert.equal(isCompletionSettingKey('enabled'), true);
+	assert.equal(isCompletionSettingKey('provider'), true);
+	assert.equal(isCompletionSettingKey('context.beforeChars'), true);
+	assert.equal(isCompletionSettingKey('files.chapters'), true);
+	assert.equal(isCompletionSettingKey('position.updateChars'), true);
+	assert.equal(isCompletionSettingKey('usage.dailyLimitUsd'), true);
+
+	const base = structuredClone(defaults);
+	assert.equal(
+		completionSettingsKey({
+			...base,
+			'appearance.theme': 'dark',
+			'editor.fontSize': 20,
+			'snapshots.intervalMinutes': 30,
+			'assistant.agent': 'custom',
+		}),
+		completionSettingsKey(base),
+	);
+	assert.notEqual(completionSettingsKey({ ...base, maxSuggestionChars: 150 }), completionSettingsKey(base));
+	assert.equal(assistantSettingsKey({ ...base, 'appearance.theme': 'dark' }), assistantSettingsKey(base));
+	assert.notEqual(assistantSettingsKey({ ...base, 'assistant.agent': 'custom' }), assistantSettingsKey(base));
+});
+
+test('BookIndex.refreshPaths updates outlines immediately before waiting for watcher debounce', async (t) => {
+	const { book, index } = await fixture(t);
+	const outlinePath = '大纲/第一卷 雾港/第一幕 来信/第2章 灯塔.md';
+	const before = await index.outline();
+	assert.equal(
+		[...before.nodes.values()].some((node) => node.title === '助手新增节点'),
+		false,
+	);
+
+	await writeFile(join(book, outlinePath), (await readFile(join(book, outlinePath), 'utf8')) + '\n## 助手新增节点\n\n新情节。\n');
+	await index.refreshPaths([outlinePath]);
+	const after = await index.outline();
+	assert.equal(
+		[...after.nodes.values()].some((node) => node.title === '助手新增节点'),
+		true,
+	);
 });

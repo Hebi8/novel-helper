@@ -10,6 +10,7 @@ import { channels, type ConflictResolveInput } from '../../shared/api';
 import { zh } from '../../shared/strings';
 import type { MainContext } from '../context';
 export function registerBook(ctx: MainContext): void {
+	bookWords.register(ctx);
 	const icloudWatchers = new Map<number, () => void>();
 	const stopWatching = (id: number) => {
 		icloudWatchers.get(id)?.();

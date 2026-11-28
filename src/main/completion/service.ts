@@ -115,6 +115,11 @@ export class CompletionService {
 			}
 		}
 	}
+	disposeOwner(owner: string): void {
+		this.cancel(owner);
+		this.runs.delete(owner);
+		this.lastShown.delete(owner);
+	}
 	async drain(owner?: string): Promise<void> {
 		if (owner) {
 			this.cancel(owner);

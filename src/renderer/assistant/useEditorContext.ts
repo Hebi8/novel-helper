@@ -20,8 +20,13 @@ export function useEditorContext(workspace: Workspace) {
 	}, []);
 	useEffect(refresh, [refresh, workspace.session.active]);
 	useEffect(() => {
-		const timer = setInterval(refresh, 150);
-		return () => clearInterval(timer);
+		refresh();
+		const offCursor = workspaceRef.current.subscribeCursor(refresh);
+		const offDocs = workspaceRef.current.subscribeDocs(refresh);
+		return () => {
+			offCursor();
+			offDocs();
+		};
 	}, [refresh]);
 	return { context, refresh };
 }

@@ -8,6 +8,7 @@ import type { CompletionService } from '../completion/service';
 import type { SettingsStore } from '../settings/store';
 import { CloseGate } from './closeGate';
 import type { WindowStore } from './state';
+import { buildTabItems, TabBarTracker } from './tabBarState';
 
 export const TAB_BAR_HEIGHT = 38;
 
@@ -72,6 +73,7 @@ export class BookWindow {
 	private activeCloseTasks = 0;
 	private closeChain: Promise<void> = Promise.resolve();
 	private windowClosingApproved = false;
+	private readonly tabBarTracker = new TabBarTracker();
 
 	constructor(private readonly options: BookWindowOptions) {
 		this.window = new BrowserWindow({
@@ -193,18 +195,14 @@ export class BookWindow {
 	}
 
 	tabItems(): BookTabItem[] {
-		return this.tabs.map((tab) => ({
-			id: tab.id,
-			kind: tab.index ? 'book' : 'welcome',
-			root: tab.index?.root,
-			title: tab.index ? tab.index.book.name : zh.welcome,
-			active: tab.id === this.activeId,
-		}));
+		return buildTabItems(this.tabs, this.activeId, zh.welcome);
 	}
 
 	publishTabBar(): void {
+		const state = this.tabBarState();
+		this.tabBarTracker.record(state);
 		if (!this.tabBar.webContents.isDestroyed()) {
-			this.tabBar.webContents.send(channels.tabsChanged, this.tabBarState());
+			this.tabBar.webContents.send(channels.tabsChanged, state);
 		}
 	}
 
@@ -266,13 +264,13 @@ export class BookWindow {
 			this.options.windows.replaceOpen(oldTab.index.root, newIndex.root);
 			if (this.activeId === oldTab.id) {
 				this.activeId = entry.id;
-				this.window.setTitle(newIndex.book.name);
+				this.window.setTitle(newIndex.title);
 			}
 		} else {
 			this.tabs.push(entry);
 			this.options.windows.opened(newIndex.root, true);
 			this.activeId = entry.id;
-			this.window.setTitle(newIndex.book.name);
+			this.window.setTitle(newIndex.title);
 		}
 		this.layout();
 		this.publishTabBar();
@@ -383,7 +381,7 @@ export class BookWindow {
 			if (this.activeId === tab.id) {
 				const next = this.tabs[Math.min(pos, this.tabs.length - 1)];
 				this.activeId = next.id;
-				this.window.setTitle(next.index ? next.index.book.name : zh.app);
+				this.window.setTitle(next.index ? next.index.title : zh.app);
 			}
 			this.options.windows.closed(tab.index.root, this.activeTab()?.index?.root);
 			this.layout();
@@ -409,7 +407,7 @@ export class BookWindow {
 	private activateEntry(entry: TabEntry, persistActive: boolean): void {
 		this.activeId = entry.id;
 		if (!this.window.isDestroyed()) {
-			this.window.setTitle(entry.index ? entry.index.book.name : zh.app);
+			this.window.setTitle(entry.index ? entry.index.title : zh.app);
 		}
 		if (persistActive) {
 			this.options.windows.setActive(entry.index?.root);
@@ -440,11 +438,16 @@ export class BookWindow {
 					if (!view.webContents.isDestroyed()) {
 						view.webContents.send(channels.bookChanged, book);
 					}
-					if (this.activeId === id && !this.window.isDestroyed()) {
-						this.window.setTitle(book.name);
+					const state = this.tabBarState();
+					if (this.tabBarTracker.changed(state)) {
+						if (this.activeId === id && !this.window.isDestroyed()) {
+							this.window.setTitle(book.name);
+						}
+						if (!this.tabBar.webContents.isDestroyed()) {
+							this.tabBar.webContents.send(channels.tabsChanged, state);
+						}
+						this.options.onStateChanged();
 					}
-					this.publishTabBar();
-					this.options.onStateChanged();
 				}),
 				index.onFileChanged((file) => {
 					if (!view.webContents.isDestroyed()) {
@@ -511,7 +514,7 @@ export class BookWindow {
 
 	private teardownTabEntry(entry: TabEntry): void {
 		entry.disposeListeners();
-		this.options.completion.cancel(String(entry.id));
+		this.options.completion.disposeOwner(String(entry.id));
 		this.options.books.delete(entry.id);
 		this.options.initialResults.delete(entry.id);
 		this.options.initialNotices.delete(entry.id);

@@ -5,18 +5,38 @@ import { WordCountStore } from '../../storage/wordCountStore';
 import type { MainContext } from '../context';
 import type { BookIndex } from './indexer';
 
-class BookWordsService {
+export class BookWordsService {
 	private store?: WordCountStore;
 	private readonly tracked = new WeakSet<BookIndex>();
+	private readonly registered = new WeakSet<MainContext>();
 	private readonly active = new Map<string, BookIndex>();
 	private hourTimer?: ReturnType<typeof setTimeout>;
+
+	constructor(store?: WordCountStore) {
+		this.store = store;
+	}
 
 	private getStore(): WordCountStore {
 		this.store ??= new WordCountStore(join(app.getPath('userData'), 'word-counts'));
 		return this.store;
 	}
 
+	register(ctx: MainContext): void {
+		if (this.registered.has(ctx)) {
+			return;
+		}
+		this.registered.add(ctx);
+		ctx.onBookClosed((root) => {
+			this.active.delete(root);
+		});
+	}
+
+	hasActive(root: string): boolean {
+		return this.active.has(root);
+	}
+
 	ensure(index: BookIndex, ctx: MainContext): WordsSnapshot {
+		this.register(ctx);
 		const store = this.getStore();
 		if (!this.tracked.has(index)) {
 			this.tracked.add(index);
@@ -25,11 +45,6 @@ class BookWordsService {
 			index.onChanged(() => {
 				store.recordTotal(index.root, index.totalChapterWords());
 				this.publish(index, ctx);
-			});
-			ctx.onBookClosed((root) => {
-				if (this.active.get(root) === index) {
-					this.active.delete(root);
-				}
 			});
 			this.scheduleHourTick(ctx);
 		}
@@ -67,7 +82,12 @@ class BookWordsService {
 			this.hourTimer.unref();
 		};
 		tick();
-		app.on('will-quit', () => clearTimeout(this.hourTimer));
+		app?.on?.('will-quit', () => clearTimeout(this.hourTimer));
+	}
+
+	dispose(): void {
+		clearTimeout(this.hourTimer);
+		this.hourTimer = undefined;
 	}
 }
 

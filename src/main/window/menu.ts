@@ -4,11 +4,12 @@ import { zh } from '../../shared/strings';
 import type { MainContext } from '../context';
 export function installMenu(ctx: MainContext): void {
 	const saving = ctx.isMainWindowLocked() || ctx.isFocusedBookSavingToICloud() || ctx.isFocusedBookTrashing();
+	const hasBook = ctx.hasFocusedBook();
 	const bookTabs = ctx.bookTabs();
 	const action = (label: string, command: MenuCommand, accelerator?: string): MenuItemConstructorOptions => ({
 		label,
 		accelerator,
-		enabled: !saving,
+		enabled: hasBook && !saving,
 		click: () => ctx.sendCommand(command),
 	});
 	const openRoot = async (root: string) => {
@@ -52,20 +53,16 @@ export function installMenu(ctx: MainContext): void {
 					{
 						label: zh.recent,
 						enabled: !saving,
-						submenu: ctx.windows.value.recent.map((root) => ({
-							label: root,
+						submenu: ctx.recentBooks().map((item) => ({
+							label: item.name,
 							enabled: !saving,
 							click: () => {
-								void openRoot(root);
+								void openRoot(item.root);
 							},
 						})),
 					},
 					...(ctx.canSaveFocusedBookToICloud() ? [action(zh.saveToICloud, 'saveToICloud')] : []),
-					{
-						label: zh.renameBook,
-						enabled: ctx.hasFocusedBook() && !saving,
-						click: () => ctx.sendCommand('renameBook'),
-					},
+					action(zh.renameBook, 'renameBook'),
 					{ type: 'separator' },
 					action(zh.newChapter, 'newChapter', 'Cmd+N'),
 					action(zh.quickOpen, 'quickOpen', 'Cmd+P'),

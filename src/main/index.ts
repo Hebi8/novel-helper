@@ -6,7 +6,7 @@ import { prepareOpen } from './scaffold/initialize';
 import { resolveBookRoot, restoreBooks } from './window/reopen';
 import { app, BrowserWindow, webContents } from 'electron';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { SettingsStore } from './settings/store';
 import { SecretStore } from './secrets/store';
 import { UsageStore } from '../storage/usageStore';
@@ -14,7 +14,7 @@ import { CompletionService } from './completion/service';
 import { WindowStore } from './window/state';
 import { parseTestICloudArg, setTestICloudRoot } from './book/files';
 import { isICloudDriveAvailableSync } from './book/icloud';
-import { type BookIndex } from './book/indexer';
+import { bookEntries, type BookIndex } from './book/indexer';
 import { registerFeatures } from './register';
 import { installMenu } from './window/menu';
 import { resolveUserDataPath, USER_DATA_DIR_NAME } from './window/paths';
@@ -79,9 +79,24 @@ if (!app.requestSingleInstanceLock()) {
 		const initialNotices = new Map<number, string>();
 		const savingToICloud = new Map<number, 'copying' | 'closing'>();
 		const trashing = new Set<number>();
+		const recentTitles = new Map<string, string>();
 		const preloadPath = join(__dirname, '../preload/index.js');
 		let settingsWindow: BrowserWindow | undefined;
 		let quitting = false;
+
+		const refreshRecentTitles = async () => {
+			const entries = await bookEntries(windows.value.recent);
+			let changed = false;
+			for (const entry of entries) {
+				if (recentTitles.get(entry.root) !== entry.name) {
+					recentTitles.set(entry.root, entry.name);
+					changed = true;
+				}
+			}
+			if (changed && !quitting) {
+				installMenu(context);
+			}
+		};
 
 		const createSettingsWindow = () => {
 			const window = new BrowserWindow({
@@ -209,6 +224,17 @@ if (!app.requestSingleInstanceLock()) {
 				bookClosed.add(cleanup);
 			},
 			bookFor: (event) => books.get(event.sender.id),
+			bookByRoot: (root) => [...books.values()].find((book) => book.root === root),
+			recentBooks: () =>
+				windows.value.recent.map((root) => {
+					const opened = [...books.values()].find((book) => book.root === root);
+					if (opened) {
+						const name = opened.title;
+						recentTitles.set(root, name);
+						return { root, name };
+					}
+					return { root, name: recentTitles.get(root) ?? basename(root) };
+				}),
 			windowFor: (event) => BrowserWindow.fromWebContents(event.sender) ?? mainShell?.window ?? settingsWindow!,
 			mainWindow: () => mainShell?.window,
 			activeSender: () => mainShell?.activeWebContents(),
@@ -332,6 +358,7 @@ if (!app.requestSingleInstanceLock()) {
 						if (options?.replaceRecent) {
 							windows.replaceRecent(options.replaceRecent, root);
 						}
+						void refreshRecentTitles();
 						installMenu(context);
 						return { kind: 'opened' };
 					});
@@ -361,6 +388,7 @@ if (!app.requestSingleInstanceLock()) {
 			},
 		};
 		registerFeatures(context);
+		await refreshRecentTitles();
 		installMenu(context);
 		app.on('before-quit', () => {
 			quitting = true;

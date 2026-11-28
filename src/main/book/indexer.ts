@@ -218,10 +218,13 @@ export class BookIndex {
 			.map(([path, original]) => ({ path, original }))
 			.sort((a, b) => rank(a.original) - rank(b.original) || comparePaths(a.path, b.path));
 	}
+	get title(): string {
+		return this.marker?.title ?? basename(this.root);
+	}
 	get book(): Book {
 		return {
 			root: this.root,
-			name: this.marker?.title ?? basename(this.root),
+			name: this.title,
 			inICloud: this.inICloud,
 			tree: this.library.tree(),
 			conflicts: this.conflictList(),
@@ -553,6 +556,31 @@ export class BookIndex {
 	async refresh(path: string): Promise<void> {
 		await this.enqueue(() => this.updateFile(path, true));
 		this.notify();
+	}
+	async refreshPaths(paths: readonly string[]): Promise<void> {
+		if (!paths.length || this.disposed) {
+			return;
+		}
+		await this.enqueue(async () => {
+			for (const path of paths) {
+				if (this.disposed) {
+					return;
+				}
+				if (path === MARKER_FILE) {
+					try {
+						const marker = await readAuxiliaryOptional(this.root, MARKER_FILE, this.inICloud);
+						this.marker = marker !== undefined ? parseMarker(marker) : undefined;
+					} catch {
+						// Ignore unreadable external edits to the marker file.
+					}
+				} else if (path.startsWith('.novel-helper/buoys/')) {
+					this.buoyVersion++;
+				} else if (visiblePath(path) && !insideSkippedFolder(path) && !skipsFolder(path)) {
+					await this.refreshPath(path);
+				}
+			}
+			this.notify();
+		});
 	}
 	create(path: string, content: string, options?: { ignoreExisting?: boolean }): Promise<boolean> {
 		return this.enqueue(async () => {

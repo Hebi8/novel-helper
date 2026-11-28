@@ -346,7 +346,7 @@ export function App() {
 					}
 					return;
 				}
-				if (command !== 'flush' && command !== 'blur' && modalOpenRef.current) {
+				if (command !== 'flush' && command !== 'blur' && (modalOpenRef.current || !bookRootRef.current)) {
 					return;
 				}
 				actionRef.current[command]();
@@ -395,6 +395,8 @@ export function App() {
 				searchBook: openSearch,
 				session,
 				current: docs.current,
+				subscribeCursor: docs.subscribeCursor,
+				subscribeDocs: docs.subscribeDocs,
 				reference,
 				buoy: buoy?.chapter === chapter.current ? buoy : undefined,
 				chapter: chapter.current,
@@ -504,7 +506,7 @@ export function App() {
 				) : book && openResult?.kind === 'empty' ? (
 					<div className="notice">{zh.empty}</div>
 				) : null}
-				{initial && (book || session.tabs.length) ? (
+				{initial && book ? (
 					<div className="workspace">
 						{book ? (
 							<LeftSidebar
@@ -598,7 +600,7 @@ export function App() {
 						dismiss={() => setOpenResult(undefined)}
 					/>
 				)}
-				{initial ? (
+				{initial && book ? (
 					<StatusBar
 						status={initial.usage}
 						document={active}

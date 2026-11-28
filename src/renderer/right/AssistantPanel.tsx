@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SnapshotRecord } from '../../core/snapshot';
 import type { Blocked } from '../../storage/snapshotStore';
 import type { AssistantEvent, AssistantState } from '../../shared/assistant';
+import { assistantSettingsKey } from '../../shared/defaults';
 import { useWorkspace } from '../workspace';
 import { zh } from '../../shared/strings';
 import { errorMessage } from '../../shared/errors';
@@ -43,16 +44,17 @@ export function AssistantPanel({ visible = true }: { visible?: boolean }) {
 	const atBottom = useRef(true);
 	const busy = state.busy || saving || resetting;
 	const { context, refresh: refreshContext } = useEditorContext(workspace);
-	const showError = useCallback(
-		(message: string) => {
-			if (panel.current && !panel.current.offsetParent) {
-				workspace.fail(message);
-			} else {
-				setError(message);
-			}
-		},
-		[workspace],
-	);
+	const failRef = useRef(workspace.fail);
+	failRef.current = workspace.fail;
+	const settingsRef = useRef(workspace.settings);
+	settingsRef.current = workspace.settings;
+	const showError = useCallback((message: string) => {
+		if (panel.current && !panel.current.offsetParent) {
+			failRef.current(message);
+		} else {
+			setError(message);
+		}
+	}, []);
 	const run = useCallback(
 		(operation: Promise<unknown>) => {
 			void operation.catch((error) => showError(errorMessage(error)));
@@ -132,12 +134,22 @@ export function AssistantPanel({ visible = true }: { visible?: boolean }) {
 			run(window.novel.assistant.probe());
 		}
 	}, [hydrated, visible, state.options.length, state.probing, busy, run]);
+	const lastAssistantKey = useRef(assistantSettingsKey(workspace.settings));
 	useEffect(() => {
 		if (!hydrated || !visible) {
 			return;
 		}
-		return window.novel.settings.onChanged(() => {
+		const currentKey = assistantSettingsKey(settingsRef.current);
+		if (currentKey !== lastAssistantKey.current) {
+			lastAssistantKey.current = currentKey;
 			run(window.novel.assistant.probe());
+		}
+		return window.novel.settings.onChanged((next) => {
+			const nextKey = assistantSettingsKey(next);
+			if (nextKey !== lastAssistantKey.current) {
+				lastAssistantKey.current = nextKey;
+				run(window.novel.assistant.probe());
+			}
 		});
 	}, [hydrated, visible, run]);
 	useEffect(() => {
@@ -193,6 +205,7 @@ export function AssistantPanel({ visible = true }: { visible?: boolean }) {
 			}
 			setDraft((current) => (current === text ? '' : current));
 			atBottom.current = true;
+			refreshContext();
 			const sent = await window.novel.assistant.send(text, assistantContext(workspace.current()));
 			if (!sent && generation === sendGeneration.current) {
 				setDraft((current) => current || text);
