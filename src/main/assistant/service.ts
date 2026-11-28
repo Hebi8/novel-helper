@@ -361,8 +361,9 @@ export class AssistantService {
 	private save(): Promise<void> {
 		const saved: Saved = { session: this.session, items: this.transcript.kept(), notes: this.notes };
 		const text = JSON.stringify(saved);
-		this.saving = this.saving.then(() => atomicWrite(this.file, text));
-		return this.saving;
+		const next = this.saving.then(() => atomicWrite(this.file, text));
+		this.saving = next.catch(() => {});
+		return next;
 	}
 	private notice(level: 'info' | 'error', text: string, detail?: string): void {
 		this.show(this.transcript.push({ kind: 'notice', level, text, detail }));
@@ -378,11 +379,14 @@ export class AssistantService {
 		this.busy = true;
 		this.setStatus(this.status);
 		const running = work().finally(async () => {
-			await this.save();
-			this.busy = false;
-			this.setStatus('');
+			try {
+				await this.save();
+			} finally {
+				this.busy = false;
+				this.setStatus('');
+			}
 		});
-		this.running = running;
+		this.running = running.catch(() => undefined);
 		return running;
 	}
 	private ask(title: string, detail: string, options: AskOption[], signal?: AbortSignal): Promise<string | undefined> {
@@ -573,7 +577,7 @@ export class AssistantService {
 							this.emitOptions();
 							if (!this.busy && !this.disposed) {
 								this.explain(failure, command, 'turn');
-								void this.save();
+								void this.save().catch(() => {});
 							}
 						}
 					},

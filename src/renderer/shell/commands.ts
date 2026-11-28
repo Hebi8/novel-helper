@@ -44,6 +44,7 @@ export function commands(target: CommandTarget): Record<MenuCommand, () => void>
 		},
 		closeTab: () => {
 			if (active()) {
+				docs.endComposition();
 				void docs.close(active()!);
 			} else {
 				window.novel.window.close();
@@ -65,7 +66,7 @@ export function commands(target: CommandTarget): Record<MenuCommand, () => void>
 		'right:2': () => target.right(2),
 		blur: () => docs.blur(),
 		flush: () => {
-			editor()?.view.contentDOM.blur();
+			docs.endComposition();
 			void docs.saveAll().then((saved) => {
 				window.novel.window.flushed(saved);
 			});

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PlusMenuData, TabBarState } from '../../shared/api';
 import { zh } from '../../shared/strings';
 import { applyTheme } from '../theme';
@@ -10,6 +10,8 @@ const MENU_WIDTH = 220;
 export function TabBar() {
 	const [state, setState] = useState<TabBarState>({ tabs: [], locked: false, theme: 'system' });
 	const [menu, setMenu] = useState<{ x: number; y: number; data: PlusMenuData }>();
+	const lockedRef = useRef(false);
+	lockedRef.current = state.locked;
 
 	const closeMenu = () => {
 		setMenu(undefined);
@@ -49,6 +51,9 @@ export function TabBar() {
 					}
 					return undefined;
 				});
+				return;
+			}
+			if (lockedRef.current) {
 				return;
 			}
 			handleBookTabShortcut(event);

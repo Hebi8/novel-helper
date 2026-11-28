@@ -123,7 +123,7 @@ export function App() {
 		setSavingICloud(undefined);
 		setSearch(false);
 		setQuick(false);
-		(document.activeElement as HTMLElement | null)?.blur();
+		docs.endComposition();
 		setTrashing(true);
 		try {
 			if (!(await docs.saveAll())) {
@@ -174,7 +174,7 @@ export function App() {
 		setSearch(false);
 		setQuick(false);
 		setConflictDiff(undefined);
-		(document.activeElement as HTMLElement | null)?.blur();
+		docs.endComposition();
 		setSavingICloud('running');
 		try {
 			if (!(await docs.saveAll())) {

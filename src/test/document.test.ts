@@ -1,8 +1,11 @@
 import { errorMessage } from '../shared/errors';
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import type { AppAPI, SaveResult } from '../shared/api';
+import type { AppAPI, SaveResult, SessionState } from '../shared/api';
 import { DocumentModel } from '../renderer/editor/document';
+import { DocumentSession, endActiveComposition, type useDocuments } from '../renderer/editor/useDocuments';
+import type { EditorHandle } from '../renderer/editor/Editor';
+import { commands } from '../renderer/shell/commands';
 function document(save: AppAPI['book']['save']) {
 	return new DocumentModel('chapter.md', '原文', { book: { save } } as AppAPI);
 }
@@ -207,4 +210,243 @@ test('file error messages omit transport prefixes', () => {
 		'这个文件不是 UTF-8 编码',
 	);
 	assert.equal(errorMessage('Error: 这个文件混用了两种换行符'), '这个文件混用了两种换行符');
+});
+
+function createSessionHarness(files: Record<string, string>, saveImpl?: AppAPI['book']['save'], flushedImpl?: (saved?: boolean) => void) {
+	let sessionState: SessionState = { tabs: [] };
+	const api = {
+		book: {
+			read: async (path: string) => ({ path, text: files[path] ?? '' }),
+			save:
+				saveImpl ??
+				(async (path: string, text: string) => {
+					files[path] = text;
+					return { saved: true };
+				}),
+		},
+		reports: {
+			get: async () => '',
+		},
+		window: {
+			saveSession: async () => {},
+			flushed: (saved?: boolean) => flushedImpl?.(saved),
+			close: () => {},
+		},
+	} as unknown as AppAPI;
+	const session = new DocumentSession(api, {
+		onSession: (next) => {
+			sessionState = next;
+		},
+		onPanes: () => {},
+		onError: () => {},
+	});
+	return { session, api, getState: () => sessionState };
+}
+
+test('DocumentSession.open merges from latest session across await save and honors last open intent', async () => {
+	let releaseA!: () => void;
+	const aSaving = new Promise<void>((resolve) => {
+		releaseA = resolve;
+	});
+	let aSaveStarted!: () => void;
+	const reachedASave = new Promise<void>((resolve) => {
+		aSaveStarted = resolve;
+	});
+	const files: Record<string, string> = { 'a.md': 'A', 'b.md': 'B', 'c.md': 'C' };
+	const { session } = createSessionHarness(files, async (path, text) => {
+		if (path === 'a.md') {
+			aSaveStarted();
+			await aSaving;
+		}
+		files[path] = text;
+		return { saved: true };
+	});
+	try {
+		await session.open('a.md');
+		session.documents.current.get('a.md')!.edit('A已改');
+
+		// 1. While A's save is paused, concurrently open B then C: both must remain open with models and C must stay active.
+		const openingB = session.open('b.md');
+		await reachedASave;
+		const openingC = session.open('c.md');
+		await Promise.resolve();
+		releaseA();
+		await Promise.all([openingB, openingC]);
+
+		assert.deepEqual(session.sessionRef.current.tabs.map((tab) => tab.path).sort(), ['a.md', 'b.md', 'c.md']);
+		assert.equal(session.sessionRef.current.active, 'c.md');
+		for (const tab of session.sessionRef.current.tabs) {
+			assert.ok(session.documents.current.get(tab.path), `missing model for ${tab.path}`);
+		}
+	} finally {
+		session.dispose();
+	}
+});
+
+test('DocumentSession.open does not resurrect a tab closed while awaiting save, and close is idempotent under concurrency', async () => {
+	let releaseA!: () => void;
+	const aSaving = new Promise<void>((resolve) => {
+		releaseA = resolve;
+	});
+	let aSaveStarted!: () => void;
+	const reachedASave = new Promise<void>((resolve) => {
+		aSaveStarted = resolve;
+	});
+	let releaseC!: () => void;
+	const cSaving = new Promise<void>((resolve) => {
+		releaseC = resolve;
+	});
+	const files: Record<string, string> = { 'a.md': 'A', 'b.md': 'B', 'c.md': 'C' };
+	const { session } = createSessionHarness(files, async (path, text) => {
+		if (path === 'a.md') {
+			aSaveStarted();
+			await aSaving;
+		}
+		if (path === 'c.md') {
+			await cSaving;
+		}
+		files[path] = text;
+		return { saved: true };
+	});
+	try {
+		await session.open('a.md');
+		await session.open('c.md');
+		session.select('a.md');
+		session.documents.current.get('a.md')!.edit('A已改');
+
+		// Start opening B (waits on A's save); close C meanwhile.
+		const openingB = session.open('b.md');
+		await reachedASave;
+		await session.close('c.md');
+		assert.equal(session.documents.current.has('c.md'), false);
+
+		releaseA();
+		await openingB;
+		assert.deepEqual(
+			session.sessionRef.current.tabs.map((tab) => tab.path),
+			['a.md', 'b.md'],
+		);
+		for (const tab of session.sessionRef.current.tabs) {
+			assert.ok(session.documents.current.get(tab.path), `ghost tab without model: ${tab.path}`);
+		}
+
+		// Reopen C, edit it, and fire two concurrent close('c.md') calls + one post-close call: no throw and single dispose.
+		await session.open('c.md');
+		const modelC = session.documents.current.get('c.md')!;
+		let disposes = 0;
+		const origDispose = modelC.dispose.bind(modelC);
+		modelC.dispose = () => {
+			disposes++;
+			origDispose();
+		};
+		modelC.edit('C已改');
+		const closing1 = session.close('c.md');
+		const closing2 = session.close('c.md');
+		releaseC();
+		await Promise.all([closing1, closing2]);
+		await session.close('c.md');
+		assert.equal(disposes, 1);
+		assert.equal(session.documents.current.has('c.md'), false);
+	} finally {
+		session.dispose();
+	}
+});
+
+test('flush and closeTab blur active LoreForm input and split editors so IME composition finishes before saving', async () => {
+	const files: Record<string, string> = { '人物/林小满.md': '旧设定', '正文/第1章.md': '旧正文' };
+	let flushedResult: boolean | undefined;
+	let resolveFlushed!: () => void;
+	const flushedDone = new Promise<void>((resolve) => {
+		resolveFlushed = resolve;
+	});
+	const { session, api } = createSessionHarness(files, undefined, (saved) => {
+		flushedResult = saved;
+		resolveFlushed();
+	});
+	const prevWindow = (globalThis as { window?: unknown }).window;
+	const prevDocument = (globalThis as { document?: unknown }).document;
+	try {
+		await session.open('正文/第1章.md');
+		await session.open('人物/林小满.md');
+		const loreModel = session.documents.current.get('人物/林小满.md')!;
+		const chapterModel = session.documents.current.get('正文/第1章.md')!;
+
+		// Focus is in LoreForm input (activeElement) while split pane chapter editor is also composing.
+		loreModel.compositionStart();
+		chapterModel.compositionStart();
+		(globalThis as { window?: unknown }).window = { novel: api };
+		(globalThis as { document?: unknown }).document = {
+			activeElement: {
+				blur: () => loreModel.compositionEnd('已提交设定'),
+			},
+		};
+		session.registerHandle('正文/第1章.md', {
+			view: { contentDOM: { blur: () => chapterModel.compositionEnd('已提交正文') } },
+		} as unknown as EditorHandle);
+		session.registerHandle('人物/林小满.md', {
+			view: { contentDOM: { blur: () => {} } },
+		} as unknown as EditorHandle);
+
+		const noop = () => {};
+		const cmds = commands({
+			renameBook: noop,
+			saveToICloud: noop,
+			newChapter: noop,
+			searchBook: noop,
+			focus: noop,
+			toggleLeft: noop,
+			toggleRight: noop,
+			left: noop,
+			right: noop,
+			quickOpen: noop,
+			documents: session as unknown as ReturnType<typeof useDocuments>,
+		});
+
+		cmds.flush();
+		const flushOutcome = await Promise.race([
+			flushedDone.then(() => 'flushed'),
+			new Promise<string>((resolve) => setTimeout(() => resolve('timeout'), 80)),
+		]);
+		assert.equal(flushOutcome, 'flushed');
+		assert.equal(flushedResult, true);
+		assert.equal(files['人物/林小满.md'], '已提交设定');
+		assert.equal(files['正文/第1章.md'], '已提交正文');
+
+		// Closing the active LoreForm tab while composing must also end composition and save instead of hanging.
+		loreModel.compositionStart();
+		(globalThis as { document?: unknown }).document = {
+			activeElement: {
+				blur: () => loreModel.compositionEnd('关标签前提交'),
+			},
+		};
+		cmds.closeTab();
+		const closed = await Promise.race([
+			(async () => {
+				for (let i = 0; i < 40; i++) {
+					if (!session.documents.current.has('人物/林小满.md')) {
+						return 'closed';
+					}
+					await new Promise((resolve) => setTimeout(resolve, 2));
+				}
+				return 'timeout';
+			})(),
+		]);
+		assert.equal(closed, 'closed');
+		assert.equal(files['人物/林小满.md'], '关标签前提交');
+
+		// Non-editable elements such as BlockingOverlay must keep focus when flush runs.
+		let overlayBlurred = false;
+		endActiveComposition([{ view: { contentDOM: { blur: () => {} } } }], {
+			tagName: 'DIV',
+			isContentEditable: false,
+			blur: () => {
+				overlayBlurred = true;
+			},
+		});
+		assert.equal(overlayBlurred, false);
+	} finally {
+		(globalThis as { window?: unknown }).window = prevWindow;
+		(globalThis as { document?: unknown }).document = prevDocument;
+		session.dispose();
+	}
 });

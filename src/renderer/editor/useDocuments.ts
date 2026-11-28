@@ -3,7 +3,7 @@ import type { Rename } from '../../core/library';
 import { errorMessage } from '../../shared/errors';
 import { zh } from '../../shared/strings';
 import { useRef, useState } from 'react';
-import type { DiskFile, SessionState, OpenOptions, ReportKind, WordsSnapshot } from '../../shared/api';
+import type { AppAPI, DiskFile, SessionState, OpenOptions, ReportKind, WordsSnapshot } from '../../shared/api';
 import type { EditorHandle } from './Editor';
 import { DocumentModel } from './document';
 import { wordCountsAt, type EditorWordCounts } from './prose';
@@ -18,35 +18,80 @@ export interface CursorInfo {
 }
 export const reportPaths: Record<ReportKind, string> = { report: 'report:last-request', usageReport: 'report:usage' };
 export const reportKind = (path: string) => (Object.keys(reportPaths) as ReportKind[]).find((key) => reportPaths[key] === path);
-export function useDocuments() {
-	const [panes, setPanes] = useState<{ left?: string; right?: string }>();
-	const panesRef = useRef(panes);
-	const setSplit = (value: typeof panes) => {
-		panesRef.current = value;
-		setPanes(value);
-	};
-	const [session, setSession] = useState<SessionState>({ tabs: [] });
-	const sessionRef = useRef(session);
 
-	const [error, setError] = useState('');
-	const sessionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	const documents = useRef(new Map<string, DocumentModel>());
-	const handles = useRef(new Map<string, EditorHandle>());
-	const pendingOffsets = useRef(new Map<string, number>());
-	const opening = useRef(new Map<string, Promise<DocumentModel>>());
-	const serial = useRef(0);
-	const nextRequestId = () => ++serial.current;
-	const cursorRef = useRef<CursorInfo>({ anchor: 0, head: 0, focused: false, totalWords: 0, beforeWords: 0, selectedWords: 0 });
-	const cursorListeners = useRef(new Set<() => void>());
-	const docVersionRef = useRef(0);
-	const docListeners = useRef(new Set<() => void>());
-	const wordsSnapshotRef = useRef<WordsSnapshot>({ todayWords: 0, chapterWords: {} });
-	const notifyDocs = () => {
-		docVersionRef.current++;
-		docListeners.current.forEach((listener) => listener());
+export type SplitPanes = { left?: string; right?: string } | undefined;
+
+function isEditableElement(element: unknown): element is { blur: () => void } {
+	if (!element || typeof element !== 'object' || typeof (element as { blur?: unknown }).blur !== 'function') {
+		return false;
+	}
+	if (typeof Element !== 'undefined' && element instanceof Element) {
+		const tag = element.tagName;
+		return tag === 'INPUT' || tag === 'TEXTAREA' || (element as HTMLElement).isContentEditable;
+	}
+	const tag = (element as { tagName?: unknown }).tagName;
+	if (typeof tag === 'string') {
+		return tag === 'INPUT' || tag === 'TEXTAREA' || (element as { isContentEditable?: unknown }).isContentEditable === true;
+	}
+	return true;
+}
+
+export function endActiveComposition(
+	handles: Iterable<{ view: { contentDOM: { blur(): void } } }>,
+	activeElement: { blur?: () => void; tagName?: string; isContentEditable?: boolean } | null = typeof document !== 'undefined'
+		? (document.activeElement as HTMLElement | null)
+		: null,
+): void {
+	if (isEditableElement(activeElement)) {
+		activeElement.blur();
+	}
+	for (const handle of handles) {
+		handle.view.contentDOM.blur();
+	}
+}
+
+export interface DocumentSessionCallbacks {
+	onSession(session: SessionState): void;
+	onPanes(panes: SplitPanes): void;
+	onError(error: string): void;
+}
+
+export class DocumentSession {
+	panesRef: { current: SplitPanes } = { current: undefined };
+	sessionRef: { current: SessionState } = { current: { tabs: [] } };
+	documents = { current: new Map<string, DocumentModel>() };
+	handles = { current: new Map<string, EditorHandle>() };
+	private pendingOffsets = new Map<string, number>();
+	private opening = new Map<string, Promise<DocumentModel>>();
+	private closing = new Map<string, Promise<void>>();
+	private openIntent = 0;
+	private sessionTimer?: ReturnType<typeof setTimeout>;
+	private serial = 0;
+	private cursorRef: CursorInfo = { anchor: 0, head: 0, focused: false, totalWords: 0, beforeWords: 0, selectedWords: 0 };
+	private cursorListeners = new Set<() => void>();
+	private docVersion = 0;
+	private docListeners = new Set<() => void>();
+	private wordsSnapshot: WordsSnapshot = { todayWords: 0, chapterWords: {} };
+
+	constructor(
+		private readonly api: AppAPI,
+		private readonly callbacks: DocumentSessionCallbacks,
+	) {}
+
+	private setSplit = (value: SplitPanes) => {
+		this.panesRef.current = value;
+		this.callbacks.onPanes(value);
 	};
-	const notifyCursor = (next: CursorInfo) => {
-		const prev = cursorRef.current;
+
+	nextRequestId = () => ++this.serial;
+
+	private notifyDocs = () => {
+		this.docVersion++;
+		this.docListeners.forEach((listener) => listener());
+	};
+
+	private notifyCursor = (next: CursorInfo) => {
+		const prev = this.cursorRef;
 		if (
 			prev.path === next.path &&
 			prev.anchor === next.anchor &&
@@ -58,196 +103,251 @@ export function useDocuments() {
 		) {
 			return;
 		}
-		cursorRef.current = next;
-		cursorListeners.current.forEach((listener) => listener());
+		this.cursorRef = next;
+		this.cursorListeners.forEach((listener) => listener());
 	};
-	const setWordsSnapshot = (words: WordsSnapshot) => {
-		wordsSnapshotRef.current = words;
-		notifyDocs();
+
+	setWordsSnapshot = (words: WordsSnapshot) => {
+		this.wordsSnapshot = words;
+		this.notifyDocs();
 	};
-	const load = (path: string) => {
-		const existing = documents.current.get(path);
+
+	private load = (path: string) => {
+		const existing = this.documents.current.get(path);
 		if (existing) {
 			return Promise.resolve(existing);
 		}
-		let pending = opening.current.get(path);
+		let pending = this.opening.get(path);
 		if (!pending) {
 			const kind = reportKind(path);
-			pending = (kind ? window.novel.reports.get(kind).then((text) => ({ path, text })) : window.novel.book.read(path))
+			pending = (kind ? this.api.reports.get(kind).then((text) => ({ path, text })) : this.api.book.read(path))
 				.then((file) => {
-					const model = new DocumentModel(path, file.text, window.novel, kind !== undefined);
-					model.onChanged = notifyDocs;
-
-					documents.current.set(path, model);
-
+					const model = new DocumentModel(path, file.text, this.api, kind !== undefined);
+					model.onChanged = this.notifyDocs;
+					this.documents.current.set(path, model);
 					return model;
 				})
-				.finally(() => opening.current.delete(path));
-			opening.current.set(path, pending);
+				.finally(() => this.opening.delete(path));
+			this.opening.set(path, pending);
 		}
 		return pending;
 	};
-	const flushSession = () => {
-		clearTimeout(sessionTimer.current);
-		const current = sessionRef.current;
-		void window.novel.window.saveSession({
+
+	private flushSession = () => {
+		clearTimeout(this.sessionTimer);
+		const current = this.sessionRef.current;
+		void this.api.window.saveSession({
 			tabs: current.tabs.filter((tab) => !reportKind(tab.path)),
 			active: current.active && !reportKind(current.active) ? current.active : undefined,
 		});
 	};
-	const scheduleSession = () => {
-		clearTimeout(sessionTimer.current);
-		sessionTimer.current = setTimeout(flushSession, 500);
+
+	private scheduleSession = () => {
+		clearTimeout(this.sessionTimer);
+		this.sessionTimer = setTimeout(this.flushSession, 500);
 	};
-	const persist = (value: SessionState) => {
-		sessionRef.current = value;
-		setSession(value);
-		scheduleSession();
+
+	private persist = (value: SessionState) => {
+		this.sessionRef.current = value;
+		this.callbacks.onSession(value);
+		this.scheduleSession();
 	};
-	const select = (path: string) => {
-		const split = panesRef.current;
+
+	endComposition = () => {
+		endActiveComposition(this.handles.current.values());
+	};
+
+	select = (path: string) => {
+		this.openIntent++;
+		const split = this.panesRef.current;
 		if (split && split.left !== path && split.right !== path) {
-			setSplit(sessionRef.current.active === split.right ? { ...split, right: path } : { ...split, left: path });
+			this.setSplit(this.sessionRef.current.active === split.right ? { ...split, right: path } : { ...split, left: path });
 		}
-		const old = sessionRef.current.active;
+		const old = this.sessionRef.current.active;
 		if (old) {
-			void documents.current.get(old)?.save();
+			void this.documents.current.get(old)?.save();
 		}
-		persist({ ...sessionRef.current, active: path });
+		this.persist({ ...this.sessionRef.current, active: path });
 	};
-	const open = async (path: string, options: OpenOptions = {}) => {
+
+	open = async (path: string, options: OpenOptions = {}) => {
+		const intent = ++this.openIntent;
+		const closing = this.closing.get(path);
+		if (closing) {
+			await closing;
+		}
+		let model: DocumentModel;
 		try {
-			await load(path);
+			model = await this.load(path);
 		} catch (error) {
-			setError(errorMessage(error));
+			this.callbacks.onError(errorMessage(error));
 			return;
 		}
-		setError('');
-		const current = sessionRef.current;
-		if (current.active) {
-			await documents.current.get(current.active)?.save();
+		this.callbacks.onError('');
+		const previousActive = this.sessionRef.current.active;
+		if (previousActive) {
+			await this.documents.current.get(previousActive)?.save();
 		}
-		if (options.beside && current.active && current.active !== path) {
-			setSplit({ left: current.active, right: path });
-		} else if (panesRef.current && panesRef.current.left !== path && panesRef.current.right !== path) {
-			setSplit(current.active === panesRef.current.right ? { ...panesRef.current, right: path } : { ...panesRef.current, left: path });
+		if (this.documents.current.get(path) !== model) {
+			return;
+		}
+		const latest = this.sessionRef.current;
+		const isLatestIntent = intent === this.openIntent;
+		const liveTabs = latest.tabs.filter((tab) => this.documents.current.has(tab.path));
+		if (isLatestIntent) {
+			if (options.beside && latest.active && latest.active !== path && this.documents.current.has(latest.active)) {
+				this.setSplit({ left: latest.active, right: path });
+			} else if (this.panesRef.current && this.panesRef.current.left !== path && this.panesRef.current.right !== path) {
+				this.setSplit(
+					latest.active === this.panesRef.current.right
+						? { ...this.panesRef.current, right: path }
+						: { ...this.panesRef.current, left: path },
+				);
+			}
 		}
 		const offset =
 			options.offset !== undefined
 				? options.offset
 				: options.line === undefined
 					? undefined
-					: documents.current
-							.get(path)!
-							.text.split('\n')
+					: model.text
+							.split('\n')
 							.slice(0, options.line)
 							.reduce((sum, line) => sum + line.length + 1, 0);
 		if (offset !== undefined) {
-			const handle = handles.current.get(path);
+			const handle = this.handles.current.get(path);
 			if (handle) {
 				handle.goTo(offset);
 			} else {
-				pendingOffsets.current.set(path, offset);
+				this.pendingOffsets.set(path, offset);
 			}
 		}
-		persist({
-			tabs: current.tabs.some((tab) => tab.path === path)
-				? current.tabs.map((tab) => (tab.path === path && offset !== undefined ? { ...tab, anchor: offset, head: offset } : tab))
-				: [...current.tabs, { path, anchor: offset ?? 0, head: offset ?? 0 }],
-			active: path,
-		});
+		const tabs = liveTabs.some((tab) => tab.path === path)
+			? liveTabs.map((tab) => (tab.path === path && offset !== undefined ? { ...tab, anchor: offset, head: offset } : tab))
+			: [...liveTabs, { path, anchor: offset ?? 0, head: offset ?? 0 }];
+		const active = isLatestIntent ? path : latest.active && tabs.some((tab) => tab.path === latest.active) ? latest.active : path;
+		this.persist({ tabs, active });
 	};
-	const close = async (path: string) => {
-		const model = documents.current.get(path)!;
-		await model.save();
-		if (model.blocksClose) {
-			select(path);
-			return;
+
+	close = async (path: string) => {
+		const inFlight = this.closing.get(path);
+		if (inFlight) {
+			return inFlight;
 		}
-		const current = sessionRef.current;
-		const index = current.tabs.findIndex((tab) => tab.path === path);
-		const tabs = current.tabs.filter((tab) => tab.path !== path);
-		persist({ tabs, active: current.active === path ? tabs[Math.min(index, tabs.length - 1)]?.path : current.active });
-		if (panesRef.current?.left === path || panesRef.current?.right === path) {
-			setSplit(undefined);
-		}
-		pendingOffsets.current.delete(path);
-		documents.current.delete(path);
-		model.dispose();
-	};
-	const closeRemoved = (path: string) => {
-		const model = documents.current.get(path);
+		const model = this.documents.current.get(path);
 		if (!model) {
 			return;
 		}
-		const current = sessionRef.current;
+		this.endComposition();
+		const task = (async () => {
+			await model.save();
+			if (this.documents.current.get(path) !== model) {
+				return;
+			}
+			if (model.blocksClose) {
+				this.select(path);
+				return;
+			}
+			const current = this.sessionRef.current;
+			const index = current.tabs.findIndex((tab) => tab.path === path);
+			const tabs = current.tabs.filter((tab) => tab.path !== path);
+			if (this.panesRef.current?.left === path || this.panesRef.current?.right === path) {
+				this.setSplit(undefined);
+			}
+			this.pendingOffsets.delete(path);
+			this.documents.current.delete(path);
+			model.dispose();
+			this.persist({
+				tabs,
+				active: current.active === path ? tabs[Math.min(Math.max(index, 0), tabs.length - 1)]?.path : current.active,
+			});
+		})().finally(() => {
+			if (this.closing.get(path) === task) {
+				this.closing.delete(path);
+			}
+		});
+		this.closing.set(path, task);
+		return task;
+	};
+
+	closeRemoved = (path: string) => {
+		const model = this.documents.current.get(path);
+		if (!model) {
+			return;
+		}
+		const current = this.sessionRef.current;
 		const index = current.tabs.findIndex((tab) => tab.path === path);
 		const tabs = current.tabs.filter((tab) => tab.path !== path);
-		persist({ tabs, active: current.active === path ? tabs[Math.min(index, tabs.length - 1)]?.path : current.active });
-		if (panesRef.current?.left === path || panesRef.current?.right === path) {
-			setSplit(undefined);
+		this.persist({ tabs, active: current.active === path ? tabs[Math.min(index, tabs.length - 1)]?.path : current.active });
+		if (this.panesRef.current?.left === path || this.panesRef.current?.right === path) {
+			this.setSplit(undefined);
 		}
-		pendingOffsets.current.delete(path);
-		documents.current.delete(path);
+		this.pendingOffsets.delete(path);
+		this.documents.current.delete(path);
 		model.dispose();
 	};
-	const conflictBlockReason = (paths: readonly string[]): string | undefined => {
+
+	conflictBlockReason = (paths: readonly string[]): string | undefined => {
 		for (const path of paths) {
-			const model = documents.current.get(path);
+			const model = this.documents.current.get(path);
 			if (!model) {
 				continue;
 			}
 			if (model.conflict !== undefined) {
-				select(path);
+				this.select(path);
 				return zh.conflictBlockedConflict;
 			}
 			if (model.dirty) {
-				select(path);
+				this.select(path);
 				return zh.conflictBlockedUnsaved;
 			}
 		}
 		return undefined;
 	};
-	const saveAll = async () => {
-		flushSession();
-		await Promise.all([...documents.current.values()].map((model) => model.save()));
-		const blocked = [...documents.current.values()].find((model) => model.blocksClose);
+
+	saveAll = async () => {
+		this.flushSession();
+		await Promise.all([...this.documents.current.values()].map((model) => model.save()));
+		const blocked = [...this.documents.current.values()].find((model) => model.blocksClose);
 		if (blocked) {
-			select(blocked.path);
+			this.select(blocked.path);
 		}
 		return !blocked;
 	};
-	const restore = async (value: SessionState) => {
+
+	restore = async (value: SessionState) => {
 		const loaded = await Promise.all(
 			value.tabs.map(async (tab) => {
 				try {
-					await load(tab.path);
+					await this.load(tab.path);
 					return tab;
 				} catch (error) {
-					setError(errorMessage(error));
+					this.callbacks.onError(errorMessage(error));
 					return undefined;
 				}
 			}),
 		);
 		const tabs = loaded.filter((tab): tab is SessionState['tabs'][number] => tab !== undefined);
 		const restored = { tabs, active: tabs.some((tab) => tab.path === value.active) ? value.active : tabs[0]?.path };
-		sessionRef.current = restored;
-		setSession(restored);
+		this.sessionRef.current = restored;
+		this.callbacks.onSession(restored);
 	};
-	const external = (file: DiskFile) => {
-		const model = documents.current.get(file.path);
+
+	external = (file: DiskFile) => {
+		const model = this.documents.current.get(file.path);
 		if (model?.external(file) === 'reload') {
-			handles.current.get(file.path)?.reload();
+			this.handles.current.get(file.path)?.reload();
 		}
 	};
-	const cursor = (path: string, anchor: number, head: number, focused?: boolean, counts?: EditorWordCounts) => {
-		const current = sessionRef.current;
-		sessionRef.current = { ...current, tabs: current.tabs.map((tab) => (tab.path === path ? { ...tab, anchor, head } : tab)) };
+
+	cursor = (path: string, anchor: number, head: number, focused?: boolean, counts?: EditorWordCounts) => {
+		const current = this.sessionRef.current;
+		this.sessionRef.current = { ...current, tabs: current.tabs.map((tab) => (tab.path === path ? { ...tab, anchor, head } : tab)) };
 		if (current.active === path) {
-			const view = handles.current.get(path)?.view;
+			const view = this.handles.current.get(path)?.view;
 			const viewFocused = focused ?? (view ? view.root.activeElement === view.contentDOM : false);
 			const resolved = counts ?? (view ? wordCountsAt(view.state) : { total: 0, beforeHead: 0, selected: 0 });
-			notifyCursor({
+			this.notifyCursor({
 				path,
 				anchor,
 				head,
@@ -257,145 +357,186 @@ export function useDocuments() {
 				selectedWords: resolved.selected,
 			});
 		}
-		scheduleSession();
+		this.scheduleSession();
 	};
-	const moveTab = (step: number) => {
-		const current = sessionRef.current;
+
+	moveTab = (step: number) => {
+		const current = this.sessionRef.current;
 		const index = current.tabs.findIndex((tab) => tab.path === current.active);
 		if (current.tabs.length) {
-			select(current.tabs[(index + step + current.tabs.length) % current.tabs.length].path);
+			this.select(current.tabs[(index + step + current.tabs.length) % current.tabs.length].path);
 		}
 	};
-	const blur = () => {
-		flushSession();
-		handles.current.forEach((handle) => {
+
+	blur = () => {
+		this.flushSession();
+		this.handles.current.forEach((handle) => {
 			handle.ghost.send({ type: 'blur' });
 		});
-		documents.current.forEach((model) => {
+		this.documents.current.forEach((model) => {
 			void model.save();
 		});
 	};
 
-	const dispose = () => {
-		clearTimeout(sessionTimer.current);
-		documents.current.forEach((model) => model.dispose());
+	dispose = () => {
+		clearTimeout(this.sessionTimer);
+		this.documents.current.forEach((model) => model.dispose());
 	};
-	const current = () => {
-		const tab = sessionRef.current.tabs.find((tab) => tab.path === sessionRef.current.active);
-		const model = tab ? documents.current.get(tab.path) : undefined;
+
+	current = () => {
+		const tab = this.sessionRef.current.tabs.find((tab) => tab.path === this.sessionRef.current.active);
+		const model = tab ? this.documents.current.get(tab.path) : undefined;
 		return model && !model.readOnly && tab ? { path: model.path, text: model.text, anchor: tab.anchor, head: tab.head } : undefined;
 	};
-	const toggleSplit = () => {
-		if (panesRef.current) {
-			setSplit(undefined);
-		} else if (sessionRef.current.active && sessionRef.current.tabs.length > 1) {
-			setSplit({
-				left: sessionRef.current.tabs.find((tab) => tab.path !== sessionRef.current.active)?.path,
-				right: sessionRef.current.active,
+
+	toggleSplit = () => {
+		if (this.panesRef.current) {
+			this.setSplit(undefined);
+		} else if (this.sessionRef.current.active && this.sessionRef.current.tabs.length > 1) {
+			this.setSplit({
+				left: this.sessionRef.current.tabs.find((tab) => tab.path !== this.sessionRef.current.active)?.path,
+				right: this.sessionRef.current.active,
 			});
 		}
 	};
-	const openReport = async (kind: ReportKind) => {
+
+	openReport = async (kind: ReportKind) => {
 		const path = reportPaths[kind];
-		if (documents.current.has(path)) {
-			const text = await window.novel.reports.get(kind);
-			external({ path, text });
+		if (this.documents.current.has(path)) {
+			const text = await this.api.reports.get(kind);
+			this.external({ path, text });
 		}
-		await open(path);
+		await this.open(path);
 	};
-	const refreshReports = async () => {
+
+	refreshReports = async () => {
 		for (const kind of Object.keys(reportPaths) as ReportKind[]) {
 			const path = reportPaths[kind];
-			if (documents.current.has(path)) {
-				external({ path, text: await window.novel.reports.get(kind) });
+			if (this.documents.current.has(path)) {
+				this.external({ path, text: await this.api.reports.get(kind) });
 			}
 		}
 	};
-	const remap = (renames: Rename[]) => {
+
+	remap = (renames: Rename[]) => {
 		const move = (path: string) => movedPath(path, renames);
-		const current = sessionRef.current;
+		const current = this.sessionRef.current;
 		const mapped = new Map<string, DocumentModel>();
-		for (const [path, model] of documents.current) {
+		for (const [path, model] of this.documents.current) {
 			model.path = move(path);
 			mapped.set(model.path, model);
 		}
-		documents.current = mapped;
+		this.documents.current = mapped;
 		const mappedOffsets = new Map<string, number>();
-		for (const [path, offset] of pendingOffsets.current) {
+		for (const [path, offset] of this.pendingOffsets) {
 			mappedOffsets.set(move(path), offset);
 		}
-		pendingOffsets.current = mappedOffsets;
-		if (panesRef.current) {
-			setSplit({
-				left: panesRef.current.left && move(panesRef.current.left),
-				right: panesRef.current.right && move(panesRef.current.right),
+		this.pendingOffsets = mappedOffsets;
+		const mappedClosing = new Map<string, Promise<void>>();
+		for (const [path, task] of this.closing) {
+			mappedClosing.set(move(path), task);
+		}
+		this.closing = mappedClosing;
+		if (this.panesRef.current) {
+			this.setSplit({
+				left: this.panesRef.current.left && move(this.panesRef.current.left),
+				right: this.panesRef.current.right && move(this.panesRef.current.right),
 			});
 		}
-		if (cursorRef.current.path) {
-			cursorRef.current = { ...cursorRef.current, path: move(cursorRef.current.path) };
+		if (this.cursorRef.path) {
+			this.cursorRef = { ...this.cursorRef, path: move(this.cursorRef.path) };
 		}
-		persist({ tabs: current.tabs.map((tab) => ({ ...tab, path: move(tab.path) })), active: current.active && move(current.active) });
+		this.persist({ tabs: current.tabs.map((tab) => ({ ...tab, path: move(tab.path) })), active: current.active && move(current.active) });
 	};
-	const registerHandle = (path: string, handle?: EditorHandle) => {
+
+	registerHandle = (path: string, handle?: EditorHandle) => {
 		if (handle) {
-			handles.current.set(path, handle);
-			const offset = pendingOffsets.current.get(path);
+			this.handles.current.set(path, handle);
+			const offset = this.pendingOffsets.get(path);
 			if (offset !== undefined) {
-				pendingOffsets.current.delete(path);
+				this.pendingOffsets.delete(path);
 				handle.goTo(offset);
 			}
 		} else {
-			handles.current.delete(path);
+			this.handles.current.delete(path);
 		}
 	};
+
+	focus = () => {
+		const path = this.sessionRef.current.active;
+		if (path) {
+			this.handles.current.get(path)?.view.focus();
+		}
+	};
+
+	subscribeCursor = (listener: () => void) => {
+		this.cursorListeners.add(listener);
+		return () => {
+			this.cursorListeners.delete(listener);
+		};
+	};
+
+	getCursor = () => this.cursorRef;
+
+	subscribeDocs = (listener: () => void) => {
+		this.docListeners.add(listener);
+		return () => {
+			this.docListeners.delete(listener);
+		};
+	};
+
+	getDocVersion = () => this.docVersion;
+
+	getWordsSnapshot = () => this.wordsSnapshot;
+}
+
+export function useDocuments() {
+	const [panes, setPanes] = useState<SplitPanes>();
+	const [session, setSession] = useState<SessionState>({ tabs: [] });
+	const [error, setError] = useState('');
+	const controllerRef = useRef<DocumentSession | undefined>(undefined);
+	if (!controllerRef.current) {
+		controllerRef.current = new DocumentSession(window.novel, {
+			onSession: setSession,
+			onPanes: setPanes,
+			onError: setError,
+		});
+	}
+	const c = controllerRef.current;
 	return {
-		remap,
-		registerHandle,
-		focus: () => {
-			const path = sessionRef.current.active;
-			if (path) {
-				handles.current.get(path)?.view.focus();
-			}
-		},
+		remap: c.remap,
+		registerHandle: c.registerHandle,
+		focus: c.focus,
+		endComposition: c.endComposition,
 		panes,
-		toggleSplit,
-		openReport,
-		refreshReports,
+		toggleSplit: c.toggleSplit,
+		openReport: c.openReport,
+		refreshReports: c.refreshReports,
 		session,
-		sessionRef,
-		documents,
-		handles,
-		nextRequestId,
-		select,
-		open,
-		close,
-		closeRemoved,
-		conflictBlockReason,
-		saveAll,
-		restore,
-		external,
-		cursor,
-		subscribeCursor: (listener: () => void) => {
-			cursorListeners.current.add(listener);
-			return () => {
-				cursorListeners.current.delete(listener);
-			};
-		},
-		getCursor: () => cursorRef.current,
-		subscribeDocs: (listener: () => void) => {
-			docListeners.current.add(listener);
-			return () => {
-				docListeners.current.delete(listener);
-			};
-		},
-		getDocVersion: () => docVersionRef.current,
-		getWordsSnapshot: () => wordsSnapshotRef.current,
-		setWordsSnapshot,
-		moveTab,
-		blur,
-		current,
+		sessionRef: c.sessionRef,
+		documents: c.documents,
+		handles: c.handles,
+		nextRequestId: c.nextRequestId,
+		select: c.select,
+		open: c.open,
+		close: c.close,
+		closeRemoved: c.closeRemoved,
+		conflictBlockReason: c.conflictBlockReason,
+		saveAll: c.saveAll,
+		restore: c.restore,
+		external: c.external,
+		cursor: c.cursor,
+		subscribeCursor: c.subscribeCursor,
+		getCursor: c.getCursor,
+		subscribeDocs: c.subscribeDocs,
+		getDocVersion: c.getDocVersion,
+		getWordsSnapshot: c.getWordsSnapshot,
+		setWordsSnapshot: c.setWordsSnapshot,
+		moveTab: c.moveTab,
+		blur: c.blur,
+		current: c.current,
 		error,
 		clearError: () => setError(''),
-		dispose,
+		dispose: c.dispose,
 	};
 }

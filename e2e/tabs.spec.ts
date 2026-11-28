@@ -830,3 +830,123 @@ test('queued Cmd+W captures target tab id at request time so switching to C clos
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+test('TabBar ignores Cmd+W and tab-switch shortcuts while the window is locked', async () => {
+	const root = await realpath(await mkdtemp(join(tmpdir(), 'novel-tabs-locked-shortcut-e2e-')));
+	const bookA = join(root, '雾港');
+	const bookB = join(root, '旧稿');
+	const data = join(root, 'data');
+
+	await cp(resolve('examples'), bookA, { recursive: true });
+	await cp(resolve('examples'), bookB, { recursive: true });
+	await mkdir(data, { recursive: true });
+
+	const originalChap2 = await readFile(join(bookB, chapter2), 'utf8');
+
+	await writeFile(
+		join(data, 'windows.json'),
+		JSON.stringify({
+			open: [bookA, bookB],
+			active: bookB,
+			recent: [bookA, bookB],
+			books: {
+				[bookA]: { tabs: [{ path: chapter2, anchor: 0, head: 0 }], active: chapter2 },
+				[bookB]: { tabs: [{ path: chapter2, anchor: 0, head: 0 }], active: chapter2 },
+			},
+		}),
+	);
+	await writeFile(join(data, 'settings.json'), JSON.stringify({ enabled: false, 'snapshots.intervalMinutes': 0 }));
+
+	let app: ElectronApplication | undefined;
+	let exited: Promise<void> | undefined;
+	try {
+		app = await electron.launch({
+			env: cleanEnv(),
+			args: [resolve('dist/main/index.js'), '--test-mode', `--user-data-dir=${data}`],
+		});
+		exited = new Promise((done) => app!.process().once('exit', () => done()));
+
+		const tabs = await tabBarPage(app);
+		await tabs.waitForLoadState('domcontentloaded');
+		const pageB = await pageForBook(app, '旧稿');
+		const editorB = pageB.locator(`.cm-content[aria-label="${chapter2}"]`);
+		await expect(editorB).toContainText('林小满');
+
+		// Pause B's save, edit B, then switch active tab to clean A so B's blur save stays paused while A is active.
+		await app.evaluate(
+			(_electron, bChapter) => {
+				const fs = process.getBuiltinModule('node:fs/promises')!;
+				const origReadFile = fs.readFile.bind(fs);
+				const state = globalThis as typeof globalThis & {
+					bPaused?: boolean;
+					releaseB?: () => void;
+					restoreRead?: () => void;
+				};
+				state.bPaused = false;
+				const gate = new Promise<void>((resolve) => {
+					state.releaseB = resolve;
+				});
+				state.restoreRead = () => {
+					fs.readFile = origReadFile;
+				};
+				fs.readFile = (async (...args: Parameters<typeof origReadFile>) => {
+					if (!state.bPaused && String(args[0]) === bChapter) {
+						state.bPaused = true;
+						await gate;
+					}
+					return origReadFile(...args);
+				}) as typeof fs.readFile;
+			},
+			join(bookB, chapter2),
+		);
+
+		await editorB.click();
+		await pageB.keyboard.press('Meta+ArrowDown');
+		await pageB.keyboard.insertText('B未保存改动。');
+
+		await tabs.getByRole('tab').filter({ hasText: '雾港' }).click();
+		await expect.poll(() => activeTabTitle(tabs)).toBe('雾港');
+		await expect.poll(() => app!.evaluate(() => (globalThis as { bPaused?: boolean }).bPaused)).toBe(true);
+
+		// Start closing window while clean A is active and B is paused -> window locks.
+		await app.evaluate(({ BrowserWindow }) => {
+			BrowserWindow.getAllWindows()[0].close();
+		});
+		await expect(tabs.locator('.icloud-saving-backdrop')).toBeVisible();
+
+		// Press Cmd+W on the locked TabBar: without the lock guard this would enqueue closeTab(A) and close A after cancel.
+		await tabs.evaluate(() => {
+			window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', metaKey: true, cancelable: true, bubbles: true }));
+		});
+
+		// Trigger external conflict on B so window close cancels and unlocks.
+		await writeFile(join(bookB, chapter2), originalChap2 + '外部冲突B。');
+		await app.evaluate(() => {
+			const state = globalThis as { releaseB?: () => void; restoreRead?: () => void };
+			state.restoreRead?.();
+			state.releaseB?.();
+		});
+
+		await expect(tabs.locator('.icloud-saving-backdrop')).toHaveCount(0);
+		await expect(pageB.getByRole('button', { name: '留我的', exact: true })).toBeVisible();
+		// Both book tabs remain open: the locked Cmd+W on TabBar never queued closing A.
+		expect(await tabTitles(tabs)).toEqual(['雾港', '旧稿']);
+
+		// Resolve conflict on B so the app exits cleanly.
+		await pageB.getByRole('button', { name: '留我的', exact: true }).click();
+		await expect.poll(() => readFile(join(bookB, chapter2), 'utf8')).toBe(originalChap2 + 'B未保存改动。');
+	} finally {
+		if (app) {
+			await app
+				.evaluate(() => {
+					const state = globalThis as { releaseB?: () => void; restoreRead?: () => void };
+					state.restoreRead?.();
+					state.releaseB?.();
+				})
+				.catch(() => {});
+			await app.close();
+			await exited;
+		}
+		await rm(root, { recursive: true, force: true });
+	}
+});

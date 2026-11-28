@@ -1,5 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import * as assert from 'node:assert/strict';
+import fsp = require('node:fs/promises');
 import { cp, mkdtemp, mkdir, readFile, writeFile, rm, symlink, readdir, rename, lstat, readlink } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1345,4 +1346,32 @@ test('cancelled and failed turns settle partial usage and cost already received 
 	entry = totalsFor(await usage.load(), dayKey(new Date()))[key];
 	assert.equal(entry.requests, 2);
 	assert.ok(Math.abs(entry.cost - 0.2) < 1e-9);
+});
+
+test('transcript save failure releases busy and recovers the save queue for subsequent turns', async (t) => {
+	const { service, book, userData } = await fixture(t);
+	await service.send('say 先建立连接');
+	const stateFile = join(userData, 'assistant', createHash('sha256').update(book).digest('hex') + '.json');
+	const realWriteFile = fsp.writeFile;
+	let failWrites = true;
+	const spy = t.mock.method(fsp, 'writeFile', async (...args: Parameters<typeof fsp.writeFile>) => {
+		if (failWrites && String(args[0]).startsWith(`${stateFile}.`)) {
+			throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+		}
+		return realWriteFile(...args);
+	});
+	try {
+		await assert.rejects(service.send('say 第一轮写盘失败'), /ENOSPC|no space left/);
+		assert.equal(service.state().busy, false);
+		assert.equal(service.state().status, '');
+
+		failWrites = false;
+		assert.equal(await service.send('say 恢复后的第二轮'), true);
+		assert.equal(said(service), '恢复后的第二轮');
+		assert.equal(service.state().busy, false);
+		assert.match(await readFile(stateFile, 'utf8'), /恢复后的第二轮/);
+	} finally {
+		failWrites = false;
+		spy.mock.restore();
+	}
 });
