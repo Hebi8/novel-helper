@@ -1,9 +1,10 @@
 import { useDocument } from './useDocument';
 import type { DocumentModel } from './document';
 import { zh } from '../../shared/strings';
-import { showConflictDiff } from '../assistant/events';
+import { useWorkspace } from '../workspace';
 export function ConflictBar({ document, reload, close }: { document?: DocumentModel; reload(): void; close(): void }) {
 	useDocument(document);
+	const workspace = useWorkspace();
 	return (
 		<>
 			{document?.conflict !== undefined ? (
@@ -12,7 +13,7 @@ export function ConflictBar({ document, reload, close }: { document?: DocumentMo
 					{!document.conflictMissing ? (
 						<button
 							onClick={() =>
-								showConflictDiff({
+								workspace.openDiff({
 									path: document.path,
 									before: document.text,
 									after: document.conflict!,

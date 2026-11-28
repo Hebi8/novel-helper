@@ -8,10 +8,21 @@ import { QuickOpen } from './reference/QuickOpen';
 import { useReferences } from './reference/useReferences';
 import { errorMessage } from '../shared/errors';
 import { useEffect, useRef, useState } from 'react';
+import type { SnapshotRecord } from '../core/snapshot';
+import { groupLore, parseAliases } from '../core/loreGroups';
+import type { Blocked } from '../storage/snapshotStore';
 import type { Bootstrap, Book, ConflictDiff, OpenResult } from '../shared/api';
 import { defaults } from '../shared/defaults';
 import { ConflictCopyOverlay } from './editor/ConflictCopyOverlay';
+import { DiffOverlay, type DiffView } from './assistant/DiffOverlay';
+import {
+	SnapshotBlockedOverlay,
+	SnapshotHistoryOverlay,
+	SnapshotRevertConfirmOverlay,
+	type RevertMode,
+} from './snapshots/SnapshotOverlays';
 import { LeftSidebar } from './left/LeftSidebar';
+import { LoreFieldDialog, NewLoreDialog, type LoreFieldEdit } from './left/LorePanel';
 import { RightSidebar } from './right/RightSidebar';
 import { Tabs } from './tabs/Tabs';
 import { StatusBar } from './statusbar/StatusBar';
@@ -26,6 +37,21 @@ import { handleBookTabShortcut } from './shell/tabShortcuts';
 import { applyTheme } from './theme';
 import { zh } from '../shared/strings';
 import { WorkspaceContext } from './workspace';
+
+type WorkspaceModal =
+	| { kind: 'structure'; action: StructureAction; path?: string }
+	| { kind: 'trashConfirm'; preview: TrashPreview }
+	| { kind: 'icloudConfirm' }
+	| { kind: 'search' }
+	| { kind: 'quickOpen' }
+	| { kind: 'conflictCopyDiff'; diff: ConflictDiff }
+	| { kind: 'snapshotHistory'; records: SnapshotRecord[] }
+	| { kind: 'snapshotRevertConfirm'; record: number; mode: RevertMode; returnHistory?: SnapshotRecord[] }
+	| { kind: 'snapshotRevertBlocked'; files: Blocked[] }
+	| { kind: 'diff'; diff: DiffView; returnHistory?: SnapshotRecord[] }
+	| { kind: 'loreCreate'; initialType: string }
+	| { kind: 'loreEdit'; edit: LoreFieldEdit };
+
 export function App() {
 	const [initial, setInitial] = useState<Bootstrap>();
 	const [book, setBook] = useState<Book>();
@@ -33,25 +59,27 @@ export function App() {
 	const [right, setRight] = useState(0);
 	const [leftOpen, setLeftOpen] = useState(true);
 	const [rightOpen, setRightOpen] = useState(true);
-	const [openResult, setOpenResult] = useState<OpenResult>();
+	const [assistantMounted, setAssistantMounted] = useState(false);
+	const assistantMountedRef = useRef(false);
+	const [assistantFocusRequest, setAssistantFocusRequest] = useState(0);
+	const [assistantStopRequest, setAssistantStopRequest] = useState(0);
+	const [openResult, setOpenResultState] = useState<OpenResult>();
 	const [error, setError] = useState('');
 	const docs = useDocuments();
-	const [quick, setQuick] = useState(false);
-	const [search, setSearch] = useState(false);
 	const [focus, setFocus] = useState(false);
-	const [structure, setStructure] = useState<{ action: StructureAction; path?: string }>();
 	const [renameBookRequest, setRenameBookRequest] = useState(0);
-	const [trashDialog, setTrashDialog] = useState<TrashPreview>();
-	const trashPlanningRef = useRef(false);
+	const [modal, setModal] = useState<WorkspaceModal>();
+	const modalPendingRef = useRef(false);
+	const [reverting, setReverting] = useState(false);
 	const [trashing, setTrashingState] = useState(false);
 	const trashingRef = useRef(false);
 	const setTrashing = (value: boolean) => {
 		trashingRef.current = value;
 		setTrashingState(value);
 	};
-	const [savingICloud, setSavingICloudState] = useState<'confirm' | 'running'>();
-	const savingICloudRef = useRef<'confirm' | 'running' | undefined>(undefined);
-	const setSavingICloud = (value: 'confirm' | 'running' | undefined) => {
+	const [savingICloud, setSavingICloudState] = useState(false);
+	const savingICloudRef = useRef(false);
+	const setSavingICloud = (value: boolean) => {
 		savingICloudRef.current = value;
 		setSavingICloudState(value);
 	};
@@ -61,24 +89,44 @@ export function App() {
 		closingRef.current = value;
 		setClosingState(value);
 	};
-	const isTransferLocked = () => savingICloudRef.current === 'running' || trashingRef.current;
+	const setOpenResult = (next?: OpenResult) => {
+		if (next?.kind === 'empty' && next.root) {
+			setModal(undefined);
+		}
+		setOpenResultState(next);
+	};
+	const isTransferLocked = () => savingICloudRef.current || trashingRef.current;
 	const isWindowLocked = () => isTransferLocked() || closingRef.current;
-	const isRunningOverlay = savingICloud === 'running' || trashing || closing;
-	const hasModal =
-		isRunningOverlay ||
-		Boolean(trashDialog) ||
-		savingICloud === 'confirm' ||
-		Boolean(structure) ||
-		search ||
-		quick ||
-		Boolean(openResult?.kind === 'empty' && openResult.root);
+	const isRunningOverlay = savingICloud || trashing || closing;
+	const hasInitialize = Boolean(openResult?.kind === 'empty' && openResult.root);
+	const hasModal = isRunningOverlay || hasInitialize || modal !== undefined;
 	const modalOpenRef = useRef(false);
-	modalOpenRef.current = hasModal || trashPlanningRef.current;
-	const [conflictDiff, setConflictDiff] = useState<ConflictDiff>();
+	modalOpenRef.current = hasModal || modalPendingRef.current;
 	const canSaveToICloud = Boolean(book && !book.inICloud && initial?.icloudAvailable);
 	useEffect(() => {
 		document.title = book ? book.name : zh.app;
 	}, [book]);
+	const selectRight = (section: number) => {
+		setRight(section);
+		if (section === 2) {
+			assistantMountedRef.current = true;
+			setAssistantMounted(true);
+		}
+	};
+	const focusAssistant = () => {
+		if (!book || modalOpenRef.current) {
+			return;
+		}
+		selectRight(2);
+		setRightOpen(true);
+		setAssistantFocusRequest((count) => count + 1);
+	};
+	const stopAssistant = () => {
+		if (!book || !assistantMountedRef.current) {
+			return;
+		}
+		setAssistantStopRequest((count) => count + 1);
+	};
 	const requestRenameBook = () => {
 		if (!book || modalOpenRef.current) {
 			return;
@@ -94,7 +142,7 @@ export function App() {
 		if (!book || modalOpenRef.current) {
 			return;
 		}
-		trashPlanningRef.current = true;
+		modalPendingRef.current = true;
 		modalOpenRef.current = true;
 		void (async () => {
 			try {
@@ -104,25 +152,21 @@ export function App() {
 					return;
 				}
 				setError('');
-				setTrashDialog(preview);
+				setModal({ kind: 'trashConfirm', preview });
 			} catch (err) {
 				modalOpenRef.current = false;
 				setError(errorMessage(err));
 			} finally {
-				trashPlanningRef.current = false;
+				modalPendingRef.current = false;
 			}
 		})();
 	};
 	const confirmTrash = async () => {
-		if (!trashDialog || isWindowLocked()) {
+		if (modal?.kind !== 'trashConfirm' || isWindowLocked()) {
 			return;
 		}
-		const plan = trashDialog;
-		setStructure(undefined);
-		setTrashDialog(undefined);
-		setSavingICloud(undefined);
-		setSearch(false);
-		setQuick(false);
+		const plan = modal.preview;
+		setModal(undefined);
 		docs.endComposition();
 		setTrashing(true);
 		try {
@@ -138,18 +182,6 @@ export function App() {
 					docs.closeRemoved(tab.path);
 				}
 			}
-			if (
-				conflictDiff &&
-				result.trashed.some(
-					(removed) =>
-						conflictDiff.path === removed ||
-						conflictDiff.path.startsWith(`${removed}/`) ||
-						conflictDiff.original === removed ||
-						conflictDiff.original.startsWith(`${removed}/`),
-				)
-			) {
-				setConflictDiff(undefined);
-			}
 			setTrashing(false);
 			setError(result.error ?? '');
 			requestAnimationFrame(() => docs.focus());
@@ -162,68 +194,189 @@ export function App() {
 	const requestSaveToICloud = () => {
 		if (canSaveToICloud && !modalOpenRef.current) {
 			modalOpenRef.current = true;
-			setSavingICloud('confirm');
+			setModal({ kind: 'icloudConfirm' });
 		}
 	};
 	const confirmSaveToICloud = async () => {
 		if (!book || isWindowLocked()) {
 			return;
 		}
-		setStructure(undefined);
-		setTrashDialog(undefined);
-		setSearch(false);
-		setQuick(false);
-		setConflictDiff(undefined);
+		setModal(undefined);
 		docs.endComposition();
-		setSavingICloud('running');
+		setSavingICloud(true);
 		try {
 			if (!(await docs.saveAll())) {
-				setSavingICloud(undefined);
+				setSavingICloud(false);
 				setError(zh.assistantSaveFailed);
 				requestAnimationFrame(() => docs.focus());
 				return;
 			}
 			await window.novel.book.saveToICloud();
 			window.novel.window.flushed();
-		} catch (error) {
-			setSavingICloud(undefined);
-			setError(errorMessage(error));
+		} catch (err) {
+			setSavingICloud(false);
+			setError(errorMessage(err));
 			requestAnimationFrame(() => docs.focus());
 		}
 	};
 	const openConflict = (path: string) => {
+		if (!book || modalOpenRef.current) {
+			return;
+		}
+		modalPendingRef.current = true;
+		modalOpenRef.current = true;
 		void window.novel.book
 			.conflictDiff(path)
 			.then((diff) => {
+				if (isWindowLocked()) {
+					return;
+				}
 				setError('');
-				setConflictDiff(diff);
+				setModal({ kind: 'conflictCopyDiff', diff });
 			})
-			.catch((error) => setError(errorMessage(error)));
+			.catch((err) => {
+				modalOpenRef.current = false;
+				setError(errorMessage(err));
+			})
+			.finally(() => {
+				modalPendingRef.current = false;
+			});
 	};
 	const refreshConflict = async (path: string) => {
 		try {
-			setConflictDiff(await window.novel.book.conflictDiff(path));
-		} catch (error) {
-			setConflictDiff(undefined);
-			setError(errorMessage(error));
+			const diff = await window.novel.book.conflictDiff(path);
+			setModal((current) => (current?.kind === 'conflictCopyDiff' ? { kind: 'conflictCopyDiff', diff } : current));
+		} catch (err) {
+			setModal(undefined);
+			setError(errorMessage(err));
 		}
+	};
+	const openSnapshots = () => {
+		if (!book || modalOpenRef.current) {
+			return;
+		}
+		modalPendingRef.current = true;
+		modalOpenRef.current = true;
+		void window.novel.snapshots
+			.history()
+			.then((records) => {
+				if (isWindowLocked()) {
+					return;
+				}
+				setError('');
+				setModal({ kind: 'snapshotHistory', records: [...records].reverse() });
+			})
+			.catch((err) => {
+				modalOpenRef.current = false;
+				setError(errorMessage(err));
+			})
+			.finally(() => {
+				modalPendingRef.current = false;
+			});
+	};
+	const loadSnapshotDiff = (record: number, path: string, returnHistory?: SnapshotRecord[]) => {
+		if (modalPendingRef.current) {
+			return;
+		}
+		modalPendingRef.current = true;
+		modalOpenRef.current = true;
+		void window.novel.snapshots
+			.diff(record, path)
+			.then((value) => {
+				if (isWindowLocked()) {
+					return;
+				}
+				const diff: DiffView = value.timed ? { ...value, beforeLabel: zh.snapshotBefore, afterLabel: zh.snapshotAfter } : value;
+				setModal({ kind: 'diff', diff, returnHistory });
+			})
+			.catch((err) => {
+				if (!returnHistory) {
+					modalOpenRef.current = false;
+				}
+				setError(errorMessage(err));
+			})
+			.finally(() => {
+				modalPendingRef.current = false;
+			});
+	};
+	const openDiff = (diff: DiffView) => {
+		if (!book || modalOpenRef.current) {
+			return;
+		}
+		modalOpenRef.current = true;
+		setModal({ kind: 'diff', diff });
+	};
+	const openSnapshotDiff = (record: number, path: string) => {
+		if (!book || modalOpenRef.current) {
+			return;
+		}
+		loadSnapshotDiff(record, path);
+	};
+	const askRevert = (record: number, mode: RevertMode) => {
+		if (!book || modalOpenRef.current) {
+			return;
+		}
+		modalOpenRef.current = true;
+		setModal({ kind: 'snapshotRevertConfirm', record, mode });
+	};
+	const confirmRevert = async (record: number) => {
+		if (reverting || isWindowLocked()) {
+			return;
+		}
+		setReverting(true);
+		setError('');
+		try {
+			if (!(await docs.saveAll())) {
+				setError(zh.assistantSaveFailed);
+				setModal(undefined);
+				return;
+			}
+			const result = await window.novel.snapshots.revert(record);
+			if (result.blocked.length) {
+				setModal({ kind: 'snapshotRevertBlocked', files: result.blocked });
+			} else {
+				setModal(undefined);
+				if (result.noop && result.message) {
+					setError(result.message);
+				}
+			}
+		} catch (err) {
+			setError(errorMessage(err));
+			setModal(undefined);
+		} finally {
+			setReverting(false);
+		}
+	};
+	const openLoreCreate = (initialType: string) => {
+		if (!book || modalOpenRef.current) {
+			return;
+		}
+		modalOpenRef.current = true;
+		setModal({ kind: 'loreCreate', initialType });
+	};
+	const openLoreEdit = (edit: LoreFieldEdit) => {
+		if (!book || modalOpenRef.current) {
+			return;
+		}
+		modalOpenRef.current = true;
+		setModal({ kind: 'loreEdit', edit });
 	};
 	const showStructure = (action: StructureAction, path?: string) => {
 		if (book && !modalOpenRef.current) {
 			modalOpenRef.current = true;
-			setStructure({ action, path: path ?? docs.sessionRef.current.active });
+			setModal({ kind: 'structure', action, path: path ?? docs.sessionRef.current.active });
 		}
 	};
 	const openSearch = () => {
 		if (book && !modalOpenRef.current) {
 			modalOpenRef.current = true;
-			setSearch(true);
+			setModal({ kind: 'search' });
 		}
 	};
 	const openQuick = () => {
 		if (book && !modalOpenRef.current) {
 			modalOpenRef.current = true;
-			setQuick(true);
+			setModal({ kind: 'quickOpen' });
 		}
 	};
 	const toggleFocus = () => {
@@ -253,6 +406,9 @@ export function App() {
 		() => (chapter.current ? docs.documents.current.get(chapter.current)?.text : undefined),
 		setError,
 	);
+	const loreTypes = groupLore(reference.entries)
+		.map((group) => group.type)
+		.filter(Boolean);
 	const { session, documents } = docs;
 	const actions = commands({
 		documents: docs,
@@ -261,6 +417,9 @@ export function App() {
 		newChapter: () => showStructure('chapter'),
 		searchBook: openSearch,
 		focus: toggleFocus,
+		focusAssistant,
+		stopAssistant,
+		openSnapshots,
 		quickOpen: openQuick,
 		toggleLeft: () => setLeftOpen((value) => !value),
 		toggleRight: () => setRightOpen((value) => !value),
@@ -269,7 +428,7 @@ export function App() {
 			setLeftOpen(true);
 		},
 		right: (section) => {
-			setRight(section);
+			selectRight(section);
 			setRightOpen(true);
 		},
 	});
@@ -413,71 +572,24 @@ export function App() {
 				showOutline: actions['right:0'],
 				open: docs.open,
 				openConflict,
+				openSnapshots,
+				openDiff,
+				openSnapshotDiff,
+				askRevert,
+				openLoreCreate,
+				openLoreEdit,
+				reverting,
 				saveAll: docs.saveAll,
 				fail: setError,
 			}}
 		>
 			<div className={`app ${focus ? 'focus-mode' : ''}`}>
-				{!isRunningOverlay && openResult?.kind === 'empty' && openResult.root ? (
-					<Initialize root={openResult.root} close={() => setOpenResult(undefined)} opened={setOpenResult} />
-				) : !isRunningOverlay && structure && book ? (
-					<StructureInput
-						{...structure}
-						close={() => {
-							setStructure(undefined);
-							docs.focus();
-						}}
-						submit={async (input) => {
-							if (!(await docs.saveAll())) {
-								throw new Error(zh.assistantSaveFailed);
-							}
-							const result = await window.novel.structure.create(input);
-							if (result.renames) {
-								docs.remap(result.renames);
-							}
-							if (result.error) {
-								setError(result.error);
-							}
-							if (result.path) {
-								await docs.open(result.path);
-							}
-							return true;
-						}}
-					/>
-				) : !isRunningOverlay && trashDialog && book ? (
-					<TrashDialog
-						preview={trashDialog}
-						close={() => {
-							setTrashDialog(undefined);
-							docs.focus();
-						}}
-						submit={() => {
-							void confirmTrash();
-						}}
-					/>
-				) : !isRunningOverlay && savingICloud === 'confirm' && book ? (
-					<Popover
-						title={zh.saveToICloud}
-						close={() => {
-							setSavingICloud(undefined);
-							docs.focus();
-						}}
-						submit={() => {
-							void confirmSaveToICloud();
-						}}
-					>
-						<p>{zh.saveToICloudConfirm(book.root.split('/').pop() ?? book.name)}</p>
-					</Popover>
-				) : !isRunningOverlay && search && book ? (
-					<Search close={() => setSearch(false)} />
-				) : !isRunningOverlay && quick && book ? (
-					<QuickOpen close={() => setQuick(false)} />
-				) : null}
 				<TopBar
 					name={book?.name}
 					canSaveToICloud={canSaveToICloud}
-					savingToICloud={Boolean(savingICloud) || Boolean(trashDialog) || trashing}
+					savingToICloud={modal?.kind === 'icloudConfirm' || modal?.kind === 'trashConfirm' || savingICloud || trashing}
 					saveToICloud={requestSaveToICloud}
+					openSnapshots={openSnapshots}
 					left={actions['left:toggle']}
 					right={actions['right:toggle']}
 				/>
@@ -581,18 +693,14 @@ export function App() {
 								})}
 							</div>
 						</main>
-						{book ? <RightSidebar hidden={focus || !rightOpen} section={right} select={setRight} /> : null}
-						{conflictDiff && book ? (
-							<ConflictCopyOverlay
-								diff={conflictDiff}
-								close={() => {
-									setConflictDiff(undefined);
-									docs.focus();
-								}}
-								blockReason={docs.conflictBlockReason}
-								onRefresh={refreshConflict}
-								onResolved={docs.closeRemoved}
-								onError={setError}
+						{book ? (
+							<RightSidebar
+								hidden={focus || !rightOpen}
+								section={right}
+								select={selectRight}
+								assistantMounted={assistantMounted}
+								assistantFocusRequest={assistantFocusRequest}
+								assistantStopRequest={assistantStopRequest}
 							/>
 						) : null}
 					</div>
@@ -606,6 +714,146 @@ export function App() {
 						dismiss={() => setOpenResult(undefined)}
 					/>
 				)}
+				{!isRunningOverlay ? (
+					hasInitialize && openResult?.kind === 'empty' && openResult.root ? (
+						<Initialize root={openResult.root} close={() => setOpenResult(undefined)} opened={setOpenResult} />
+					) : modal && book ? (
+						modal.kind === 'structure' ? (
+							<StructureInput
+								action={modal.action}
+								path={modal.path}
+								close={() => {
+									setModal(undefined);
+									docs.focus();
+								}}
+								submit={async (input) => {
+									if (!(await docs.saveAll())) {
+										throw new Error(zh.assistantSaveFailed);
+									}
+									const result = await window.novel.structure.create(input);
+									if (result.renames) {
+										docs.remap(result.renames);
+									}
+									if (result.error) {
+										setError(result.error);
+									}
+									if (result.path) {
+										await docs.open(result.path);
+									}
+									return true;
+								}}
+							/>
+						) : modal.kind === 'trashConfirm' ? (
+							<TrashDialog
+								preview={modal.preview}
+								close={() => {
+									setModal(undefined);
+									docs.focus();
+								}}
+								submit={() => {
+									void confirmTrash();
+								}}
+							/>
+						) : modal.kind === 'icloudConfirm' ? (
+							<Popover
+								title={zh.saveToICloud}
+								close={() => {
+									setModal(undefined);
+									docs.focus();
+								}}
+								submit={() => {
+									void confirmSaveToICloud();
+								}}
+							>
+								<p>{zh.saveToICloudConfirm(book.root.split('/').pop() ?? book.name)}</p>
+							</Popover>
+						) : modal.kind === 'search' ? (
+							<Search close={() => setModal(undefined)} />
+						) : modal.kind === 'quickOpen' ? (
+							<QuickOpen close={() => setModal(undefined)} />
+						) : modal.kind === 'conflictCopyDiff' ? (
+							<ConflictCopyOverlay
+								diff={modal.diff}
+								close={() => {
+									setModal(undefined);
+									docs.focus();
+								}}
+								blockReason={docs.conflictBlockReason}
+								onRefresh={refreshConflict}
+								onResolved={docs.closeRemoved}
+								onError={setError}
+							/>
+						) : modal.kind === 'snapshotHistory' ? (
+							<SnapshotHistoryOverlay
+								records={modal.records}
+								busy={reverting}
+								close={() => setModal(undefined)}
+								onDiff={(record, path) => loadSnapshotDiff(record, path, modal.records)}
+								onRevert={(record, mode) => setModal({ kind: 'snapshotRevertConfirm', record, mode, returnHistory: modal.records })}
+							/>
+						) : modal.kind === 'snapshotRevertConfirm' ? (
+							<SnapshotRevertConfirmOverlay
+								mode={modal.mode}
+								busy={reverting}
+								close={() => setModal(modal.returnHistory ? { kind: 'snapshotHistory', records: modal.returnHistory } : undefined)}
+								confirm={() => {
+									void confirmRevert(modal.record);
+								}}
+							/>
+						) : modal.kind === 'snapshotRevertBlocked' ? (
+							<SnapshotBlockedOverlay files={modal.files} close={() => setModal(undefined)} />
+						) : modal.kind === 'diff' ? (
+							<DiffOverlay
+								diff={modal.diff}
+								close={() => setModal(modal.returnHistory ? { kind: 'snapshotHistory', records: modal.returnHistory } : undefined)}
+								open={(path) => {
+									setModal(undefined);
+									void docs.open(path).catch((err) => setError(errorMessage(err)));
+								}}
+							/>
+						) : modal.kind === 'loreCreate' ? (
+							<NewLoreDialog
+								initialType={modal.initialType}
+								types={loreTypes}
+								entries={reference.entries}
+								loreGlobs={(initial?.settings ?? defaults)['files.lore']}
+								close={() => {
+									setModal(undefined);
+									docs.focus();
+								}}
+								submit={async (name, type) => {
+									if (!(await docs.saveAll())) {
+										return false;
+									}
+									await docs.open(await window.novel.reference.create(name, type));
+									setError('');
+									return true;
+								}}
+								fail={setError}
+							/>
+						) : (
+							<LoreFieldDialog
+								edit={modal.edit}
+								types={loreTypes}
+								close={() => {
+									setModal(undefined);
+									docs.focus();
+								}}
+								submit={async (value) => {
+									const edit = modal.edit;
+									if (edit.kind === 'type' && !value.trim()) {
+										return false;
+									}
+									if (!(await docs.saveAll())) {
+										return false;
+									}
+									await window.novel.reference.set(edit.entry.id, edit.kind, edit.kind === 'aliases' ? parseAliases(value) : value.trim());
+									return true;
+								}}
+							/>
+						)
+					) : null
+				) : null}
 				{initial ? (
 					<StatusBar
 						status={initial.usage}
@@ -624,7 +872,7 @@ export function App() {
 						}}
 					/>
 				) : null}
-				{savingICloud === 'running' ? (
+				{savingICloud ? (
 					<BlockingOverlay text={zh.savingToICloud} />
 				) : trashing ? (
 					<BlockingOverlay text={zh.movingToTrash} />

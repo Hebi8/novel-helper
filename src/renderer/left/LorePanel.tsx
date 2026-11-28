@@ -1,22 +1,20 @@
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import type { ConflictCopy } from '../../core/conflict';
 import { type LoreEntry, parseLoreEntry } from '../../core/library';
-import { groupLore, groupOf, parseAliases, planNewLore } from '../../core/loreGroups';
+import { groupLore, groupOf, planNewLore } from '../../core/loreGroups';
 import { stem } from '../../core/text';
 import { TreeMenu } from '../scaffold/TreeMenu';
 import { useWorkspace } from '../workspace';
 import { zh } from '../../shared/strings';
 import { errorMessage } from '../../shared/errors';
 
-type FieldEdit = { kind: 'aliases' | 'type'; entry: LoreEntry };
+export type LoreFieldEdit = { kind: 'aliases' | 'type'; entry: LoreEntry };
 
 export function LorePanel() {
 	const workspace = useWorkspace();
 	const groups = groupLore(workspace.reference.entries);
 	const types = groups.map((group) => group.type).filter(Boolean);
 	const [menu, setMenu] = useState<{ entry: LoreEntry; x: number; y: number }>();
-	const [creating, setCreating] = useState<string>();
-	const [edit, setEdit] = useState<FieldEdit>();
 	const [error, setError] = useState('');
 	const [conflictMenu, setConflictMenu] = useState<{ path: string; x: number; y: number }>();
 	const conflicts = new Map<string, ConflictCopy[]>();
@@ -27,14 +25,6 @@ export function LorePanel() {
 	}
 	const closeMenu = () => {
 		setMenu(undefined);
-		workspace.focusEditor();
-	};
-	const closeCreate = () => {
-		setCreating(undefined);
-		workspace.focusEditor();
-	};
-	const closeEdit = () => {
-		setEdit(undefined);
 		workspace.focusEditor();
 	};
 	const defaultCreateType = () => {
@@ -80,7 +70,7 @@ export function LorePanel() {
 								onClick={(event) => {
 									event.preventDefault();
 									event.stopPropagation();
-									setCreating(group.type);
+									workspace.openLoreCreate(group.type);
 								}}
 							>
 								＋
@@ -136,7 +126,7 @@ export function LorePanel() {
 						))}
 					</details>
 				))}
-				<button type="button" className="tree-row lore-new-row" onClick={() => setCreating(defaultCreateType())}>
+				<button type="button" className="tree-row lore-new-row" onClick={() => workspace.openLoreCreate(defaultCreateType())}>
 					{zh.newLoreRow}
 				</button>
 			</div>
@@ -159,11 +149,11 @@ export function LorePanel() {
 						},
 						{
 							label: zh.setAliases,
-							run: () => setEdit({ kind: 'aliases', entry: menu.entry }),
+							run: () => workspace.openLoreEdit({ kind: 'aliases', entry: menu.entry }),
 						},
 						{
 							label: zh.setType,
-							run: () => setEdit({ kind: 'type', entry: menu.entry }),
+							run: () => workspace.openLoreEdit({ kind: 'type', entry: menu.entry }),
 						},
 						{
 							label: zh.reveal,
@@ -195,46 +185,11 @@ export function LorePanel() {
 					]}
 				/>
 			) : null}
-			{creating !== undefined ? (
-				<NewLoreDialog
-					initialType={creating}
-					types={types}
-					entries={workspace.reference.entries}
-					loreGlobs={workspace.settings['files.lore']}
-					close={closeCreate}
-					submit={async (name, type) => {
-						if (!(await workspace.saveAll())) {
-							return false;
-						}
-						await workspace.open(await window.novel.reference.create(name, type));
-						setError('');
-						return true;
-					}}
-					fail={(message) => setError(message)}
-				/>
-			) : null}
-			{edit ? (
-				<LoreFieldDialog
-					edit={edit}
-					types={types}
-					close={closeEdit}
-					submit={async (value) => {
-						if (edit.kind === 'type' && !value.trim()) {
-							return false;
-						}
-						if (!(await workspace.saveAll())) {
-							return false;
-						}
-						await window.novel.reference.set(edit.entry.id, edit.kind, edit.kind === 'aliases' ? parseAliases(value) : value.trim());
-						return true;
-					}}
-				/>
-			) : null}
 		</>
 	);
 }
 
-function NewLoreDialog({
+export function NewLoreDialog({
 	initialType,
 	types,
 	entries,
@@ -419,13 +374,13 @@ function NewLoreDialog({
 	);
 }
 
-function LoreFieldDialog({
+export function LoreFieldDialog({
 	edit,
 	types,
 	close,
 	submit,
 }: {
-	edit: FieldEdit;
+	edit: LoreFieldEdit;
 	types: string[];
 	close(): void;
 	submit(value: string): Promise<boolean>;

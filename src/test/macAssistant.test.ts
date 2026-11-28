@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { AgentClient, CLAUDE_ADAPTER } from '../acp/client';
 import { AssistantService } from '../main/assistant/service';
 import { AssistantRegistry } from '../main/assistant/registry';
+import { BookSnapshots } from '../main/assistant/snapshots';
 import { cachedLoginPath } from '../main/assistant/environment';
 import { bookNames } from '../main/book/names';
 import { BookIndex } from '../main/book/indexer';
@@ -61,12 +62,24 @@ async function fixture(t: TestContext, flags: string[] = []) {
 	await index.load();
 	const usage = new UsageStore(userData);
 	const services: AssistantService[] = [];
-	const open = async (root = book, names: () => Promise<StoryNames> = async () => bookNames(index), store: SettingsStore = settings) => {
+	const snapshots = new BookSnapshots(
+		userData,
+		() => settings.get(),
+		(targetRoot) => services.some((s) => s.state().busy && targetRoot === book),
+	);
+	const open = async (
+		targetRoot = book,
+		names: () => Promise<StoryNames> = async () => bookNames(index),
+		store: SettingsStore = settings,
+	) => {
 		const service = new AssistantService({
-			root,
+			root: targetRoot,
 			userData,
 			settings: () => store.get(),
+			store: snapshots.store(targetRoot),
 			usage,
+			beforeTurn: (work) => snapshots.beforeWrite(targetRoot, work),
+			isReverting: () => snapshots.isReverting(targetRoot),
 			assistantOptions: (agent) => store.assistantOptions(agent),
 			selectAssistantOption: (agent, id, value, options) => store.setAssistantSelection(agent, id, value, options),
 			syncAssistantOptions: (agent, options) => store.syncAssistantOptions(agent, options),
@@ -85,7 +98,14 @@ async function fixture(t: TestContext, flags: string[] = []) {
 		await rm(root, { recursive: true, force: true });
 	});
 	const service = await open();
-	return { root, book, userData, service, settings, index, open, usage };
+	const revert = async (record: number) => {
+		const outcome = await snapshots.revert(book, record);
+		if (!outcome.noop && !outcome.blocked.length && outcome.record?.changes?.length) {
+			await service.recordRevert(outcome.target, outcome.record);
+		}
+		return outcome;
+	};
+	return { root, book, userData, service, settings, index, open, usage, snapshots, revert };
 }
 async function manuscript(book: string): Promise<Record<string, Buffer>> {
 	const entries = await Promise.all(
@@ -105,7 +125,7 @@ function alive(pid: number): boolean {
 }
 
 test('assistant streams replies and tools, and snapshots list added, modified and removed files', async (t) => {
-	const { service, book } = await fixture(t);
+	const { service, book, snapshots } = await fixture(t);
 	const changed: Change[][] = [];
 	service.onTurnEnded((files) => changed.push(files));
 	await service.send(
@@ -130,43 +150,42 @@ test('assistant streams replies and tools, and snapshots list added, modified an
 		[added]: 'added',
 		[removed]: 'removed',
 	});
-	assert.equal((await service.history()).length, 1);
+	assert.equal((await snapshots.history(book)).length, 1);
 	assert.deepEqual(changed, [turn.changes]);
 	assert.deepEqual(await readFile(join(book, chapter)), Buffer.from('灯塔的新正文。\r\n'));
 	assert.equal(service.state().busy, false);
 });
 
 test('a turn without file changes leaves no snapshot', async (t) => {
-	const { service } = await fixture(t);
+	const { service, book, snapshots } = await fixture(t);
 	await service.send('say 这一章节奏不错');
-	assert.deepEqual(await service.history(), []);
+	assert.deepEqual(await snapshots.history(book), []);
 	assert.deepEqual(itemsOf(service, 'turn'), [{ kind: 'turn', stop: 'end_turn', changes: [] }]);
 });
 
 test('restore and undo restore preserve every byte, including later manual edits and files', async (t) => {
-	const { service, book } = await fixture(t);
+	const { service, book, revert } = await fixture(t);
 	const before = await manuscript(book);
-	const reverted: Change[][] = [];
-	service.onReverted((files) => reverted.push(files));
 	await service.send([command('write', chapter, '第一轮\r\n'), command('write', added, '摘要\n'), command('delete', removed)].join('\n'));
 	await writeFile(join(book, chapter), '\ufeff后来手改\r\n第二行\r\n');
 	await writeFile(join(book, '手写笔记.txt'), '后来的新文件\r');
 	const after = await manuscript(book);
 	const record = itemsOf(service, 'turn')[0].record!;
-	assert.deepEqual((await service.revert(record)).blocked, []);
+	const revertedOutcome = await revert(record);
+	assert.deepEqual(revertedOutcome.blocked, []);
 	assert.deepEqual(await manuscript(book), before);
 	const undo = itemsOf(service, 'turn').at(-1)!;
 	assert.equal(undo.stop, 'reverted');
 	assert.equal(undo.target, record);
-	assert.deepEqual(reverted, [undo.changes]);
+	assert.deepEqual(revertedOutcome.record?.changes, undo.changes);
 	await service.send('echo');
 	assert.match(said(service), /作者刚把故事目录退回/);
-	await service.revert(undo.record!);
+	await revert(undo.record!);
 	assert.deepEqual(await manuscript(book), after);
 });
 
 test('restore blockers leave every other file untouched and identify all blocked paths', async (t) => {
-	const { service, book, root } = await fixture(t);
+	const { service, book, root, revert } = await fixture(t);
 	const paths = ['正文/binary.md', '正文/large.md', '正文/link.md', '正文/taken.md'];
 	for (const path of paths) {
 		await writeFile(join(book, path), '之前');
@@ -180,7 +199,7 @@ test('restore blockers leave every other file untouched and identify all blocked
 	await rm(join(book, paths[3]));
 	await mkdir(join(book, paths[3]));
 	const before = await manuscript(book);
-	const result = await service.revert(itemsOf(service, 'turn')[0].record!);
+	const result = await revert(itemsOf(service, 'turn')[0].record!);
 	assert.deepEqual(Object.fromEntries(result.blocked.map(({ path, why }) => [path, why])), {
 		[paths[0]]: 'binary',
 		[paths[1]]: 'large',
@@ -193,12 +212,12 @@ test('restore blockers leave every other file untouched and identify all blocked
 });
 
 test('story permissions allow prose and non-snapshot metadata without a question', async (t) => {
-	const { service, book } = await fixture(t);
+	const { service, book, revert } = await fixture(t);
 	await service.send('ask edit 正文/新章.md\nask read 正文/新章.md\nask edit .novel-helper/templates/人物.md');
 	assert.equal(said(service), 'answer: yesanswer: yesanswer: yes');
 	assert.deepEqual(itemsOf(service, 'ask'), []);
 	assert.equal(await readFile(join(book, '.novel-helper/templates/人物.md'), 'utf8'), 'asked');
-	await service.revert(itemsOf(service, 'turn')[0].record!);
+	await revert(itemsOf(service, 'turn')[0].record!);
 	assert.equal(existsSync(join(book, '.novel-helper/templates/人物.md')), false);
 });
 
@@ -283,30 +302,30 @@ test('client filesystem operations read and atomically write inside, while outsi
 });
 
 test('diff uses the recorded before and after; opening is offered only while the disk still matches', async (t) => {
-	const { service, book } = await fixture(t);
+	const { service, book, snapshots } = await fixture(t);
 	const original = await readFile(join(book, chapter), 'utf8');
 	const deleted = await readFile(join(book, removed), 'utf8');
 	await service.send([command('write', chapter, '新稿'), command('write', added, '新摘要'), command('delete', removed)].join('\n'));
 	const id = itemsOf(service, 'turn')[0].record!;
-	assert.deepEqual(await service.diff(id, chapter), { path: chapter, before: original, after: '新稿', canOpen: true });
-	assert.deepEqual(await service.diff(id, added), { path: added, before: '', after: '新摘要', canOpen: true });
-	assert.deepEqual(await service.diff(id, removed), { path: removed, before: deleted, after: '', canOpen: false });
+	assert.deepEqual(await snapshots.diff(book, id, chapter), { path: chapter, before: original, after: '新稿', canOpen: true });
+	assert.deepEqual(await snapshots.diff(book, id, added), { path: added, before: '', after: '新摘要', canOpen: true });
+	assert.deepEqual(await snapshots.diff(book, id, removed), { path: removed, before: deleted, after: '', canOpen: false });
 	await writeFile(join(book, chapter), '手改');
-	assert.deepEqual(await service.diff(id, chapter), { path: chapter, before: original, after: '新稿', canOpen: false });
-	await assert.rejects(service.diff(id, '../outside.txt'));
-	await assert.rejects(service.diff(id, join(book, chapter)));
+	assert.deepEqual(await snapshots.diff(book, id, chapter), { path: chapter, before: original, after: '新稿', canOpen: false });
+	await assert.rejects(snapshots.diff(book, id, '../outside.txt'));
+	await assert.rejects(snapshots.diff(book, id, join(book, chapter)));
 });
 
 test('history survives a new conversation and retention uses application settings', async (t) => {
-	const { service, settings } = await fixture(t);
+	const { service, book, settings, snapshots } = await fixture(t);
 	settings.set('assistant.snapshots.keep', 2);
 	for (const text of ['一', '二', '三']) {
 		await service.send(command('write', chapter, text));
 	}
 	await service.newSession();
 	assert.deepEqual(service.state().items, []);
-	assert.deepEqual((await service.history()).map((record) => record.id).sort(), [2, 3]);
-	await assert.rejects(service.diff(1, chapter));
+	assert.deepEqual((await snapshots.history(book)).map((record) => record.id).sort(), [2, 3]);
+	await assert.rejects(snapshots.diff(book, 1, chapter));
 });
 
 test('current file, cursor line and selected text accompany every message; the actual folder names brief the session once', async (t) => {
@@ -457,15 +476,23 @@ test('reopening with an agent without resume explains that the conversation is n
 	assert.ok(itemsOf(reopened, 'notice').some((notice) => /新.*会话|新.*对话/.test(notice.text)));
 });
 
-test('restore and sending share one exclusion gate', async (t) => {
-	const { service, book } = await fixture(t);
+test('restore and sending share mutual exclusion in both directions', async (t) => {
+	const { service, book, snapshots, revert } = await fixture(t);
 	await service.send(command('write', chapter, '新稿'));
+	const record = itemsOf(service, 'turn')[0].record!;
 	const before = itemsOf(service, 'user').length;
-	const restoring = service.revert(itemsOf(service, 'turn')[0].record!);
-	await service.send('write 正文/unwanted.md 不应同时写');
+	const restoring = revert(record);
+	assert.equal(await service.send('write 正文/unwanted.md 不应同时写'), false);
 	await restoring;
 	assert.equal(itemsOf(service, 'user').length, before);
 	assert.equal(existsSync(join(book, '正文/unwanted.md')), false);
+
+	// Reverse direction: an in-flight assistant turn rejects snapshot revert with a busy error.
+	const running = service.send('say 正在运行\nwait');
+	await until(() => said(service) === '正在运行' && service.state().busy, 'busy turn');
+	await assert.rejects(snapshots.revert(book, record), /助手正在处理这本书/);
+	service.stop();
+	await running;
 });
 
 test('a short launch PATH uses the injected login shell path once and finds the custom command', async (t) => {
@@ -526,7 +553,7 @@ test('a missing npx is explained without starting or downloading an adapter', as
 });
 
 test('client writes through an inside symlink preserve the link and snapshot the target for restore', async (t) => {
-	const { service, book } = await fixture(t);
+	const { service, book, revert } = await fixture(t);
 	const original = await readFile(join(book, chapter));
 	const alias = 'linked-chapter.md';
 	await symlink(chapter, join(book, alias));
@@ -540,7 +567,7 @@ test('client writes through an inside symlink preserve the link and snapshot the
 		turn.changes.map((change) => change.path),
 		[chapter],
 	);
-	await service.revert(turn.record!);
+	await revert(turn.record!);
 	assert.deepEqual(await readFile(join(book, chapter)), original);
 	assert.equal((await lstat(join(book, alias))).isSymbolicLink(), true);
 	assert.equal(await readlink(join(book, alias)), chapter);
@@ -1235,7 +1262,7 @@ test('assistant turns record selected model, four token counts, cumulative cost 
 });
 
 test('usage write failure happens after snapshot finish, diff recording and turn-end notification and only adds an error notice', async (t) => {
-	const { service, book, userData } = await fixture(t, ['--options', '--models=opus:Opus 4.6']);
+	const { service, book, userData, snapshots } = await fixture(t, ['--options', '--models=opus:Opus 4.6']);
 	const original = await readFile(join(book, chapter), 'utf8');
 	// Occupy usage.json with a directory so UsageStore.add fails on disk write.
 	await mkdir(join(userData, 'usage.json'));
@@ -1257,8 +1284,8 @@ test('usage write failure happens after snapshot finish, diff recording and turn
 	assert.equal(turns.length, 1);
 	assert.equal(turns[0].stop, 'end_turn');
 	assert.ok(turns[0].record !== undefined);
-	assert.equal((await service.history()).length, 1);
-	assert.deepEqual(await service.diff(turns[0].record, chapter), {
+	assert.equal((await snapshots.history(book)).length, 1);
+	assert.deepEqual(await snapshots.diff(book, turns[0].record, chapter), {
 		path: chapter,
 		before: original,
 		after: '助手修改后的正文',

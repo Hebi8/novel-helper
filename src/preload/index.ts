@@ -25,11 +25,13 @@ const api: AppAPI = {
 		stop: () => ipcRenderer.invoke(c.assistantStop),
 		newSession: () => ipcRenderer.invoke(c.assistantNewSession),
 		answer: (id, allow) => ipcRenderer.invoke(c.assistantAnswer, id, allow),
-		history: () => ipcRenderer.invoke(c.assistantHistory),
-		diff: (id, path) => ipcRenderer.invoke(c.assistantDiff, id, path),
-		revert: (id) => ipcRenderer.invoke(c.assistantRevert, id),
 		openLink: (href) => ipcRenderer.invoke(c.assistantLink, href),
 		onChanged: (listener) => listen(c.assistantChanged, listener),
+	},
+	snapshots: {
+		history: () => ipcRenderer.invoke(c.snapshotHistory),
+		diff: (id, path) => ipcRenderer.invoke(c.snapshotDiff, id, path),
+		revert: (id) => ipcRenderer.invoke(c.snapshotRevert, id),
 	},
 	reference: {
 		get: () => ipcRenderer.invoke(c.referenceGet),

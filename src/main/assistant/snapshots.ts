@@ -1,9 +1,12 @@
 import { realpathSync } from 'node:fs';
+import { whereIs } from '../../acp/places';
 import type { SnapshotRecord } from '../../core/snapshot';
+import type { SnapshotDiff } from '../../shared/api';
 import { errorMessage } from '../../shared/errors';
-import { zh } from '../../shared/strings';
+import { assistantMessages as m, zh } from '../../shared/strings';
 import type { Settings } from '../../shared/defaults';
-import { SnapshotStore, type SnapshotSeed } from '../../storage/snapshotStore';
+import { SnapshotStore, type Blocked, type SnapshotSeed } from '../../storage/snapshotStore';
+import { bookPath } from '../book/paths';
 
 interface OpenBook {
 	generation: number;
@@ -12,12 +15,26 @@ interface OpenBook {
 	seed?: SnapshotSeed;
 }
 
+export interface BookRevertOutcome {
+	target: SnapshotRecord;
+	record?: SnapshotRecord;
+	blocked: Blocked[];
+	noop: boolean;
+}
+
+function validRecord(id: number): void {
+	if (!Number.isSafeInteger(id) || id < 1) {
+		throw new Error(m.invalidRecord);
+	}
+}
+
 export class BookSnapshots {
 	private readonly realRoots = new Map<string, string>();
 	private readonly stores = new Map<string, SnapshotStore>();
 	private readonly openBooks = new Map<string, OpenBook>();
 	private readonly queues = new Map<string, Promise<void>>();
 	private readonly warned = new Set<string>();
+	private readonly reverting = new Map<string, number>();
 
 	constructor(
 		private readonly userData: string,
@@ -204,6 +221,73 @@ export class BookSnapshots {
 			entry.seed = undefined;
 			return created;
 		});
+	}
+
+	isReverting(root: string): boolean {
+		return (this.reverting.get(this.real(root)) ?? 0) > 0;
+	}
+
+	async history(root: string): Promise<SnapshotRecord[]> {
+		await this.flush(root);
+		return this.store(root).list();
+	}
+
+	async diff(root: string, id: number, path: string): Promise<SnapshotDiff> {
+		validRecord(id);
+		bookPath(path);
+		const store = this.store(root);
+		const record = await store.get(id);
+		const change = record?.changes?.find((item) => item.path === path);
+		if (!change) {
+			throw new Error(m.expired);
+		}
+		const text = async (hash?: string) => (hash ? new TextDecoder('utf-8').decode(await store.read(hash)) : '');
+		const canOpen = change.after !== undefined && (await whereIs(root, path)) !== 'outside' && (await store.hashOf(path)) === change.after;
+		return {
+			path,
+			before: await text(change.before),
+			after: await text(change.after),
+			canOpen,
+			...((record?.kind === 'timed' || record?.kind === 'conflict') && { timed: true }),
+		};
+	}
+
+	async revert(root: string, id: number): Promise<BookRevertOutcome> {
+		validRecord(id);
+		const realRoot = this.real(root);
+		this.reverting.set(realRoot, (this.reverting.get(realRoot) ?? 0) + 1);
+		try {
+			return await this.write(
+				realRoot,
+				async () => {
+					if (await this.busy(root)) {
+						throw new Error(zh.snapshotRevertBusy);
+					}
+					const store = this.store(realRoot);
+					const target = await store.get(id);
+					const plan = target ? await store.preview(id) : undefined;
+					if (!target || !plan) {
+						throw new Error(m.expired);
+					}
+					if (plan.blocked.length) {
+						return { target, blocked: plan.blocked, noop: false };
+					}
+					if (!plan.write.length && !plan.remove.length) {
+						return { target, blocked: [], noop: true };
+					}
+					const { record, blocked } = await store.revert(id);
+					return { target, record, blocked, noop: false };
+				},
+				() => false,
+			);
+		} finally {
+			const remaining = (this.reverting.get(realRoot) ?? 1) - 1;
+			if (remaining > 0) {
+				this.reverting.set(realRoot, remaining);
+			} else {
+				this.reverting.delete(realRoot);
+			}
+		}
 	}
 
 	async flush(root: string): Promise<void> {

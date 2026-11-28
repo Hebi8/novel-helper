@@ -139,10 +139,28 @@ export interface Bootstrap {
 	usage: UsageStatus;
 	words: WordsSnapshot;
 }
+export interface SnapshotDiff {
+	path: string;
+	before: string;
+	after: string;
+	canOpen: boolean;
+	timed?: boolean;
+}
+export interface SnapshotRevertResult {
+	blocked: import('../storage/snapshotStore').Blocked[];
+	noop?: boolean;
+	message?: string;
+}
+export interface SnapshotsAPI {
+	history(): Promise<import('../core/snapshot').SnapshotRecord[]>;
+	diff(record: number, path: string): Promise<SnapshotDiff>;
+	revert(record: number): Promise<SnapshotRevertResult>;
+}
 export interface AppAPI {
 	structure: import('./structure').StructureAPI;
 	search: { find(query: string): Promise<import('./search').SearchResult> };
 	assistant: AssistantAPI;
+	snapshots: SnapshotsAPI;
 	book: {
 		reveal(path: string): Promise<void>;
 		renameTitle(title: string): Promise<void>;
@@ -246,11 +264,11 @@ export const channels = {
 	assistantStop: 'assistant:stop',
 	assistantNewSession: 'assistant:newSession',
 	assistantAnswer: 'assistant:answer',
-	assistantHistory: 'assistant:history',
-	assistantDiff: 'assistant:diff',
-	assistantRevert: 'assistant:revert',
 	assistantLink: 'assistant:link',
 	assistantChanged: 'assistant:changed',
+	snapshotHistory: 'snapshots:history',
+	snapshotDiff: 'snapshots:diff',
+	snapshotRevert: 'snapshots:revert',
 	referenceGet: 'reference:get',
 	loreSet: 'reference:set',
 	loreCreate: 'reference:create',

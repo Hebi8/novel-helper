@@ -39,6 +39,9 @@ export class AssistantRegistry {
 		this.closing.set(root, pending);
 		return pending;
 	}
+	existing(root: string): Promise<AssistantService> | undefined {
+		return this.live.get(root);
+	}
 	/** Answers at once: a snapshot queued by the old window must not wait for the reopened one, which itself waits for the old window to close. */
 	busy(root: string): boolean {
 		return this.started.get(root)?.state().busy ?? false;

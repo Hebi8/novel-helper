@@ -241,6 +241,7 @@ export const zh = {
 	snapshotReverted: '已退回到这个时间点',
 	snapshotRevertConfirm:
 		'整本书会恢复成这份快照的样子，之后新建的文件会移除，包括后来改过的内容。退回前会保存现在的样子，可以撤销这次退回。',
+	snapshotRevertBusy: '助手正在处理这本书，请等它结束后再退回快照',
 	snapshotFailed: (reason: string) => `定时快照没存上：${reason}`,
 	conflictCopy: '冲突副本',
 	conflictOriginal: '原文件',

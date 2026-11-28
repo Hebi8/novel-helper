@@ -4,8 +4,10 @@ import { EditorState } from '@codemirror/state';
 import { EditorView, lineNumbers } from '@codemirror/view';
 import { markdown } from '@codemirror/lang-markdown';
 import { zh } from '../../shared/strings';
+import type { SnapshotDiff } from '../../shared/api';
 import { Overlay } from './Overlay';
-import type { DiffView } from './events';
+
+export type DiffView = SnapshotDiff & { beforeLabel?: string; afterLabel?: string };
 
 export function DiffOverlay({
 	diff,

@@ -1,7 +1,5 @@
 import type { EditorContext } from '../core/assistantBrief';
 import type { Item } from '../core/transcript';
-import type { SnapshotRecord } from '../core/snapshot';
-import type { Blocked } from '../storage/snapshotStore';
 
 export type AssistantOptionCategory = 'model' | 'thought_level';
 export interface AssistantOptionValue {
@@ -29,13 +27,6 @@ export type AssistantEvent =
 	| { type: 'options'; options: AssistantOption[] }
 	| { type: 'probing'; probing: boolean }
 	| { type: 'item'; index: number; item: Item };
-export interface AssistantDiff {
-	path: string;
-	before: string;
-	after: string;
-	canOpen: boolean;
-	timed?: boolean;
-}
 export interface AssistantAPI {
 	state(): Promise<AssistantState>;
 	probe(): Promise<boolean>;
@@ -44,9 +35,6 @@ export interface AssistantAPI {
 	stop(): Promise<void>;
 	newSession(): Promise<void>;
 	answer(id: string, allow: boolean): Promise<void>;
-	history(): Promise<SnapshotRecord[]>;
-	diff(record: number, path: string): Promise<AssistantDiff>;
-	revert(record: number): Promise<{ blocked: Blocked[] }>;
 	openLink(href: string): Promise<void>;
 	onChanged(listener: (event: AssistantEvent) => void): () => void;
 }

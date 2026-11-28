@@ -1,4 +1,3 @@
-import { assistantEvents } from '../assistant/events';
 import type { MenuCommand } from '../../shared/api';
 import type { useDocuments } from '../editor/useDocuments';
 interface CommandTarget {
@@ -7,6 +6,9 @@ interface CommandTarget {
 	newChapter(): void;
 	searchBook(): void;
 	focus(): void;
+	focusAssistant(): void;
+	stopAssistant(): void;
+	openSnapshots(): void;
 	documents: ReturnType<typeof useDocuments>;
 	toggleLeft(): void;
 	toggleRight(): void;
@@ -24,16 +26,9 @@ export function commands(target: CommandTarget): Record<MenuCommand, () => void>
 		newChapter: target.newChapter,
 		searchBook: target.searchBook,
 		focus: target.focus,
-		'assistant:focus': () => {
-			target.right(2);
-			window.dispatchEvent(new Event(assistantEvents.focus));
-		},
-		'assistant:stop': () => {
-			window.dispatchEvent(new Event(assistantEvents.stop));
-		},
-		'assistant:history': () => {
-			window.dispatchEvent(new Event(assistantEvents.history));
-		},
+		'assistant:focus': target.focusAssistant,
+		'assistant:stop': target.stopAssistant,
+		'assistant:history': target.openSnapshots,
 		split: () => docs.toggleSplit(),
 		quickOpen: target.quickOpen,
 		report: () => {

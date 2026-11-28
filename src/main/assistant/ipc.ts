@@ -3,12 +3,14 @@ import { app, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MainContext } from '../context';
+import type { BookIndex } from '../book/indexer';
 import { channels as c } from '../../shared/api';
 import type { EditorContext } from '../../core/assistantBrief';
-import { AssistantService } from './service';
+import type { SnapshotRecord } from '../../core/snapshot';
+import { AssistantService, recordRevertToDisk } from './service';
 import { bookNames } from '../book/names';
 import { prepareAgentEnvironment } from './environment';
-import { assistantReverted, assistantTurnEnded } from './events';
+import { assistantTurnEnded } from './events';
 import { AssistantRegistry } from './registry';
 
 const services = new AssistantRegistry();
@@ -22,6 +24,23 @@ export async function prepareBookRename(root: string): Promise<void> {
 }
 export function notifyAssistantSettingsChanged(): void {
 	void services.each((service) => service.refreshOptions());
+}
+export async function notifyAssistantRevert(
+	userData: string,
+	book: BookIndex,
+	target: SnapshotRecord,
+	record: SnapshotRecord,
+): Promise<void> {
+	const existing = services.existing(book.root);
+	if (existing) {
+		const assistant = await existing;
+		const isTurnRevert = target.kind === 'turn' || (target.kind === 'revert' && target.target !== undefined);
+		if (assistant.hasConversation() || isTurnRevert) {
+			await assistant.recordRevert(target, record);
+		}
+		return;
+	}
+	await recordRevertToDisk(userData, book.root, target, record, bookNames(book).language);
 }
 export function registerAssistant(ctx: MainContext): void {
 	const userData = app.getPath('userData');
@@ -39,7 +58,7 @@ export function registerAssistant(ctx: MainContext): void {
 				store: ctx.snapshots.store(book.root),
 				usage: ctx.completion.usage,
 				beforeTurn: (work) => ctx.snapshots.beforeWrite(book.root, work),
-				beforeHistory: () => ctx.snapshots.flush(book.root),
+				isReverting: () => ctx.snapshots.isReverting(book.root),
 				assistantOptions: (agent) => ctx.settings.assistantOptions(agent),
 				selectAssistantOption: (agent, id, value, options) => ctx.settings.setAssistantSelection(agent, id, value, options),
 				syncAssistantOptions: (agent, options) => ctx.settings.syncAssistantOptions(agent, options),
@@ -52,7 +71,6 @@ export function registerAssistant(ctx: MainContext): void {
 				}
 			});
 			assistant.onTurnEnded((changes) => assistantTurnEnded({ root: book.root, changes }));
-			assistant.onReverted((changes) => assistantReverted({ root: book.root, changes }));
 			return assistant;
 		});
 	};
@@ -110,9 +128,6 @@ export function registerAssistant(ctx: MainContext): void {
 	ipcMain.handle(c.assistantStop, async (event) => (await service(event)).stop());
 	ipcMain.handle(c.assistantNewSession, async (event) => (await service(event)).newSession());
 	ipcMain.handle(c.assistantAnswer, async (event, id: string, allow: boolean) => (await service(event)).answer(id, allow));
-	ipcMain.handle(c.assistantHistory, async (event) => (await service(event)).history());
-	ipcMain.handle(c.assistantDiff, async (event, id: number, path: string) => (await service(event)).diff(id, path));
-	ipcMain.handle(c.assistantRevert, async (event, id: number) => (await service(event)).revert(id));
 	ipcMain.handle(c.assistantLink, async (_event, href: string) => {
 		if (/^(https?:\/\/|mailto:)/i.test(href)) {
 			await shell.openExternal(href);

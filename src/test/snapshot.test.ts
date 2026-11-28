@@ -24,6 +24,7 @@ import {
 	titleOf,
 } from '../core/snapshot';
 import { BookSnapshots } from '../main/assistant/snapshots';
+import { assistantTranscriptPath, recordRevertToDisk } from '../main/assistant/service';
 import { BookIndex } from '../main/book/indexer';
 import { renameBook, renamePlan } from '../main/scaffold/rename';
 import { defaults, type Settings } from '../shared/defaults';
@@ -1150,5 +1151,61 @@ describe('timed snapshots', () => {
 		}
 		assert.equal(fs.readFileSync(existingTimed, 'utf8'), '{');
 		assert.equal(existing.timedObjects(), beforeCount);
+	});
+
+	test('reverting timed snapshots via BookSnapshots does not create assistant transcript files for unused books, while updating persisted transcripts', async () => {
+		const root = exampleCopy();
+		const userData = tempDir('novel-helper-userdata-');
+		const full = path.join(root, ...chapter.split('/'));
+		const original = fs.readFileSync(full, 'utf8');
+		let busy = false;
+		const current: Settings = { ...structuredClone(defaults), 'snapshots.intervalMinutes': 10 };
+		const snapshots = new BookSnapshots(
+			userData,
+			() => current,
+			() => busy,
+		);
+		const t0 = Date.parse('2026-04-02T10:00:00.000Z');
+		await snapshots.open(root, t0);
+
+		fs.writeFileSync(full, original + '\n定时点一。\n');
+		const first = (await snapshots.afterSave(root, t0 + 10 * 60_000))!;
+		fs.writeFileSync(full, original + '\n定时点一。\n写坏的一段。\n');
+
+		// Busy assistant blocks revert inside BookSnapshots serial queue.
+		busy = true;
+		await assert.rejects(snapshots.revert(root, first.id), /助手正在处理这本书/);
+		busy = false;
+
+		// History, diff, and revert work directly on BookSnapshots without creating any assistant transcript file.
+		const listed = await snapshots.history(root);
+		assert.equal(listed.length, 1);
+		const diffView = await snapshots.diff(root, first.id, chapter);
+		assert.equal(diffView.timed, true);
+		assert.equal(diffView.after, original + '\n定时点一。\n');
+
+		const outcome = await snapshots.revert(root, first.id);
+		assert.equal(outcome.noop, false);
+		assert.deepEqual(outcome.blocked, []);
+		assert.equal(fs.readFileSync(full, 'utf8'), original + '\n定时点一。\n');
+
+		const transcriptFile = assistantTranscriptPath(userData, root);
+		assert.equal(await recordRevertToDisk(userData, root, outcome.target, outcome.record!, 'zh'), false);
+		assert.equal(fs.existsSync(transcriptFile), false);
+
+		// Undoing a timed-snapshot revert also leaves no assistant transcript file on an unused book.
+		const undoOutcome = await snapshots.revert(root, outcome.record!.id);
+		assert.equal(await recordRevertToDisk(userData, root, undoOutcome.target, undoOutcome.record!, 'zh'), false);
+		assert.equal(fs.existsSync(transcriptFile), false);
+
+		// Once an assistant conversation exists on disk, timed revert appends a revert card and note to it.
+		fs.mkdirSync(path.dirname(transcriptFile), { recursive: true });
+		fs.writeFileSync(transcriptFile, JSON.stringify({ items: [{ kind: 'user', text: '之前聊过' }], notes: [] }));
+		const again = await snapshots.revert(root, first.id);
+		assert.equal(await recordRevertToDisk(userData, root, again.target, again.record!, 'zh'), true);
+		const updated = JSON.parse(fs.readFileSync(transcriptFile, 'utf8')) as { items: Array<{ kind: string; stop?: string }>; notes: string[] };
+		assert.equal(updated.items.at(-1)?.stop, 'reverted');
+		assert.equal(updated.notes.length, 1);
+		assert.match(updated.notes[0], /作者刚把故事目录退回/);
 	});
 });

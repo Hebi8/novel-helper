@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdtemp, mkdir, writeFile, readFile, realpath, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { firstContentPage, waitForContentPage, waitForSettingsPage } from './helpers';
+import { firstContentPage, sendCommand, waitForContentPage, waitForSettingsPage } from './helpers';
 
 const chapter = '正文/第一卷 雾港/第一幕 来信/第2章 灯塔.md';
 
@@ -61,7 +61,7 @@ async function withApp(
 }
 
 test('timed snapshots configure in settings, record manual saves, show diffs, block on conflicts, revert, and undo', async () => {
-	await withApp(async ({ app, page, book, original }) => {
+	await withApp(async ({ app, page, book, data, original }) => {
 		const settingsOpened = waitForSettingsPage(app);
 		await page.evaluate(() => window.novel.settings.open());
 		const settingsPage = await settingsOpened;
@@ -142,6 +142,9 @@ test('timed snapshots configure in settings, record manual saves, show diffs, bl
 
 		await expect.poll(() => readFile(join(book, chapter), 'utf8')).toBe(v3);
 		await expect(editor).toContainText('未保存的本地改动。');
+
+		// Reverting and undoing timed snapshots on a book that never used the assistant must not create any assistant transcript file.
+		expect(existsSync(join(data, 'assistant'))).toBe(false);
 	});
 });
 
@@ -161,7 +164,7 @@ test('closing a book window saves a timed snapshot under userData while ignoring
 			const settingsPage = await settingsOpened;
 			await settingsPage.waitForLoadState('domcontentloaded');
 
-			expect(await page.evaluate(() => window.novel.assistant.history())).toHaveLength(0);
+			expect(await page.evaluate(() => window.novel.snapshots.history())).toHaveLength(0);
 
 			const editor = page.locator('.writing .cm-content');
 			await editor.click();
@@ -181,7 +184,7 @@ test('closing a book window saves a timed snapshot under userData while ignoring
 			await nextPage.getByRole('button', { name: '快照', exact: true }).click();
 			await expect(nextPage.getByRole('dialog', { name: '快照', exact: true })).toContainText('定时 · 1 个文件');
 			await expect(nextPage.getByRole('dialog', { name: '快照', exact: true })).not.toContainText('扩展旧快照');
-			const records = await nextPage.evaluate(() => window.novel.assistant.history());
+			const records = await nextPage.evaluate(() => window.novel.snapshots.history());
 			expect(records).toHaveLength(1);
 			expect(records[0]?.kind).toBe('timed');
 			expect(Object.keys(records[0]?.files ?? {}).some((file) => file.startsWith('.novel-helper/snapshots'))).toBe(false);
@@ -218,5 +221,50 @@ test('timed snapshot failure surfaces a top notice once without failing save or 
 		expect(Boolean('renames' in renameResult && renameResult.renames?.length)).toBe(true);
 		await page.waitForTimeout(150);
 		await expect(page.locator('.notice[role="alert"]').filter({ hasText: '定时快照没存上：' })).toHaveCount(0);
+	});
+});
+
+test('opening a book lazily defers assistant hydration and enforces single-modal mutual exclusion across panels', async () => {
+	await withApp(async ({ app, page, data }) => {
+		// Opening a book without opening the Assistant tab never mounts AssistantPanel or calls assistant.state().
+		expect(existsSync(join(data, 'assistant'))).toBe(false);
+		await expect(page.locator('.assistant-panel')).toHaveCount(0);
+
+		// Opening Snapshots blocks New Chapter, Quick Open, Search, and New Lore dialogs from stacking on top.
+		await page.getByRole('button', { name: '快照', exact: true }).click();
+		const history = page.getByRole('dialog', { name: '快照', exact: true });
+		await expect(history).toBeVisible();
+
+		await sendCommand(app, 'newChapter');
+		await sendCommand(app, 'quickOpen');
+		await sendCommand(app, 'searchBook');
+		await page.locator('.sidebar.left .segments').getByRole('button', { name: '设定', exact: true }).click();
+		await page.getByRole('button', { name: '＋ 新建条目', exact: true }).click();
+		await expect(page.getByRole('dialog')).toHaveCount(1);
+		await expect(history).toBeVisible();
+
+		await page.keyboard.press('Escape');
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+
+		// Opening New Lore dialog blocks Snapshots and menu modals from stacking on top.
+		await page.getByRole('button', { name: '＋ 新建条目', exact: true }).click();
+		const newLore = page.getByRole('dialog', { name: '新建条目', exact: true });
+		await expect(newLore).toBeVisible();
+
+		await sendCommand(app, 'assistant:history');
+		await sendCommand(app, 'quickOpen');
+		await sendCommand(app, 'newChapter');
+		await expect(page.getByRole('dialog')).toHaveCount(1);
+		await expect(newLore).toBeVisible();
+
+		await page.keyboard.press('Escape');
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+
+		// Assistant is still unmounted and assistant:state has never been triggered until explicitly opened.
+		await expect(page.locator('.assistant-panel')).toHaveCount(0);
+		expect(existsSync(join(data, 'assistant'))).toBe(false);
+		await sendCommand(app, 'assistant:focus');
+		await expect(page.locator('.assistant-panel')).toBeVisible();
+		await expect.poll(() => existsSync(join(data, 'assistant'))).toBe(true);
 	});
 });

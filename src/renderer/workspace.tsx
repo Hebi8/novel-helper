@@ -1,5 +1,8 @@
 import { createContext, useContext } from 'react';
 import type { Book, SessionState, OpenOptions, ReferenceData, BuoyStatus, ReportKind, Settings } from '../shared/api';
+import type { DiffView } from './assistant/DiffOverlay';
+import type { RevertMode } from './snapshots/SnapshotOverlays';
+import type { LoreFieldEdit } from './left/LorePanel';
 export interface EditorSnapshot {
 	path: string;
 	text: string;
@@ -20,6 +23,13 @@ export interface Workspace {
 	subscribeDocs(listener: () => void): () => void;
 	open(path: string, options?: OpenOptions): Promise<void>;
 	openConflict(path: string): void;
+	openSnapshots(): void;
+	openDiff(diff: DiffView): void;
+	openSnapshotDiff(record: number, path: string): void;
+	askRevert(record: number, mode: RevertMode): void;
+	openLoreCreate(initialType: string): void;
+	openLoreEdit(edit: LoreFieldEdit): void;
+	reverting: boolean;
 	reference: ReferenceData;
 	buoy?: BuoyStatus;
 	chapter?: string;

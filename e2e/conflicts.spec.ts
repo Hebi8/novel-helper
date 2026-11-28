@@ -103,6 +103,15 @@ test('identifies .md conflict copies in iCloud books, validates hashes and >5MB 
 		const statusButton = page.getByRole('button', { name: '有 3 个冲突副本', exact: true });
 		await expect(statusButton).toBeVisible();
 
+		// Cross-island single-modal mutual exclusion: while Snapshots is open, clicking the status-bar conflict button does not stack ConflictCopyOverlay.
+		await page.getByRole('button', { name: '快照', exact: true }).click();
+		await expect(page.getByRole('dialog', { name: '快照', exact: true })).toBeVisible();
+		await statusButton.click();
+		await expect(page.getByRole('dialog')).toHaveCount(1);
+		await expect(page.getByRole('dialog', { name: '快照', exact: true })).toBeVisible();
+		await page.keyboard.press('Escape');
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+
 		// Chapters tree shows the conflict copy beneath the original chapter, without affecting numbering.
 		const chapterTree = page.getByRole('tree', { name: '章节', exact: true });
 		await expect(chapterTree.locator('.conflict-copy-row')).toContainText('第2章 灯塔 2');

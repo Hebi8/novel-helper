@@ -2,7 +2,21 @@ import { OutlinePanel } from './OutlinePanel';
 import { LorePanel } from './LorePanel';
 import { AssistantPanel } from './AssistantPanel';
 import { zh } from '../../shared/strings';
-export function RightSidebar({ section, select, hidden }: { section: number; select(i: number): void; hidden: boolean }) {
+export function RightSidebar({
+	section,
+	select,
+	hidden,
+	assistantMounted,
+	assistantFocusRequest,
+	assistantStopRequest,
+}: {
+	section: number;
+	select(i: number): void;
+	hidden: boolean;
+	assistantMounted: boolean;
+	assistantFocusRequest: number;
+	assistantStopRequest: number;
+}) {
 	return (
 		<aside className="sidebar right" style={{ display: hidden ? 'none' : undefined }}>
 			<nav className="segments" aria-label={zh.right}>
@@ -19,7 +33,9 @@ export function RightSidebar({ section, select, hidden }: { section: number; sel
 				<LorePanel />
 			</div>
 			<div className="sidebar-panel" hidden={section !== 2}>
-				<AssistantPanel visible={!hidden && section === 2} />
+				{assistantMounted ? (
+					<AssistantPanel visible={!hidden && section === 2} focusRequest={assistantFocusRequest} stopRequest={assistantStopRequest} />
+				) : null}
 			</div>
 		</aside>
 	);

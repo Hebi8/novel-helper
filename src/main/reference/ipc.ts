@@ -4,7 +4,7 @@ import type { FieldValue } from '../../core/frontmatter';
 import type { MainContext } from '../context';
 import { bookPath } from '../book/paths';
 import { createLore, openCompanion, quickItems, referenceData, refreshBookAfterAssistant, setLoreField } from './service';
-import { onAssistantReverted, onAssistantTurnEnded, type AssistantFilesChanged } from '../assistant/events';
+import { onAssistantTurnEnded, type AssistantFilesChanged } from '../assistant/events';
 export function registerReference(ctx: MainContext): void {
 	ipcMain.handle(channels.referenceGet, (event) => referenceData(ctx.bookFor(event)!));
 	ipcMain.handle(channels.loreSet, (event, path: string, field: 'always' | 'aliases' | 'type', value: FieldValue) => {
@@ -36,6 +36,5 @@ export function registerReference(ctx: MainContext): void {
 		void refreshBookAfterAssistant(book, paths, () => ctx.broadcast(channels.buoyChanged, root));
 	};
 	onAssistantTurnEnded(notifyBuoys);
-	onAssistantReverted(notifyBuoys);
 	ctx.onBookClosed((root) => ctx.completion.closeBook(root));
 }

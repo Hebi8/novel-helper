@@ -10,10 +10,10 @@ import type { StoryNames } from '../../core/scaffold';
 import { titleOf, type Change, type SnapshotRecord } from '../../core/snapshot';
 import { Transcript, type AskOption, type Item } from '../../core/transcript';
 import { assistantUsageKey, type Usage } from '../../core/usage';
-import { SnapshotStore, type Blocked } from '../../storage/snapshotStore';
+import { SnapshotStore } from '../../storage/snapshotStore';
 import type { UsageStore } from '../../storage/usageStore';
 import type { Settings } from '../../shared/defaults';
-import type { AssistantDiff, AssistantEvent, AssistantOption, AssistantOptionCategory, AssistantState } from '../../shared/assistant';
+import type { AssistantEvent, AssistantOption, AssistantOptionCategory, AssistantState } from '../../shared/assistant';
 import type { StoredAgentOptions } from '../settings/store';
 import { assistantMessages as m } from '../../shared/strings';
 import { atomicWrite, readOptional } from '../book/files';
@@ -26,6 +26,58 @@ interface Saved {
 	items: Item[];
 	notes?: string[];
 }
+
+export function assistantTranscriptPath(userData: string, root: string): string {
+	const id = createHash('sha256').update(root).digest('hex');
+	return join(userData, 'assistant', `${id}.json`);
+}
+
+export async function recordRevertToDisk(
+	userData: string,
+	root: string,
+	target: SnapshotRecord,
+	record: SnapshotRecord,
+	language: StoryNames['language'],
+): Promise<boolean> {
+	if (!record.changes?.length) {
+		return false;
+	}
+	const file = assistantTranscriptPath(userData, root);
+	const raw = await readOptional(file);
+	let saved: Saved | undefined;
+	if (raw !== undefined) {
+		try {
+			saved = JSON.parse(raw) as Saved;
+		} catch {
+			return false;
+		}
+	}
+	const hasHistory = Boolean(saved && (saved.session || saved.items.length > 0));
+	const isTurnRevert = target.kind === 'turn' || (target.kind === 'revert' && target.target !== undefined);
+	if (!hasHistory && !isTurnRevert) {
+		return false;
+	}
+	const transcript = new Transcript(saved?.items);
+	transcript.push({
+		kind: 'turn',
+		record: record.id,
+		stop: 'reverted',
+		...((target.kind === 'turn' || target.kind === 'revert') && { target: target.id }),
+		changes: record.changes,
+	});
+	const notes = [
+		...(saved?.notes ?? []),
+		revertNote(
+			record.changes.map((change) => change.path),
+			language,
+		),
+	];
+	const next: Saved = { session: saved?.session, items: transcript.kept(), notes };
+	await mkdir(dirname(file), { recursive: true });
+	await atomicWrite(file, JSON.stringify(next));
+	return true;
+}
+
 export interface AssistantOptions {
 	root: string;
 	userData: string;
@@ -33,7 +85,7 @@ export interface AssistantOptions {
 	store?: SnapshotStore;
 	usage?: UsageStore;
 	beforeTurn?<T>(work: () => Promise<T>): Promise<T>;
-	beforeHistory?(): Promise<void>;
+	isReverting?(): boolean;
 	assistantOptions?(agent: string): StoredAgentOptions | undefined;
 	selectAssistantOption?(agent: string, id: string, value: string, options?: AssistantOption[]): void;
 	syncAssistantOptions?(agent: string, options: AssistantOption[]): void;
@@ -91,13 +143,13 @@ export class AssistantService {
 	private readonly asks = new Map<string, (allow?: boolean) => void>();
 	private readonly listeners = new Set<(event: AssistantEvent) => void>();
 	private readonly turnListeners = new Set<(changes: Change[]) => void>();
-	private readonly revertListeners = new Set<(changes: Change[]) => void>();
 	private readonly store: SnapshotStore;
 	private readonly file: string;
 	private readonly logFile: string;
+	private persisted = false;
 	constructor(private readonly options: AssistantOptions) {
 		const id = createHash('sha256').update(options.root).digest('hex');
-		this.file = join(options.userData, 'assistant', `${id}.json`);
+		this.file = assistantTranscriptPath(options.userData, options.root);
 		this.logFile = join(options.userData, 'logs', `assistant-${id}.log`);
 		this.store =
 			options.store ??
@@ -113,6 +165,7 @@ export class AssistantService {
 		mkdirSync(dirname(this.logFile), { recursive: true });
 		const text = await readOptional(this.file);
 		if (text !== undefined) {
+			this.persisted = true;
 			const saved = JSON.parse(text) as Saved;
 			this.session = saved.session;
 			this.notes = saved.notes ?? [];
@@ -127,6 +180,9 @@ export class AssistantService {
 			}
 		}
 		this.lastOptions = JSON.stringify(this.currentOptions());
+	}
+	hasConversation(): boolean {
+		return Boolean(this.session || this.transcript.items.length > 0);
 	}
 	state(): AssistantState {
 		const options = this.currentOptions();
@@ -149,12 +205,6 @@ export class AssistantService {
 		this.turnListeners.add(listener);
 		return () => {
 			this.turnListeners.delete(listener);
-		};
-	}
-	onReverted(listener: (changes: Change[]) => void): () => void {
-		this.revertListeners.add(listener);
-		return () => {
-			this.revertListeners.delete(listener);
 		};
 	}
 	refreshOptions(): void {
@@ -361,7 +411,10 @@ export class AssistantService {
 	private save(): Promise<void> {
 		const saved: Saved = { session: this.session, items: this.transcript.kept(), notes: this.notes };
 		const text = JSON.stringify(saved);
-		const next = this.saving.then(() => atomicWrite(this.file, text));
+		const next = this.saving.then(async () => {
+			await atomicWrite(this.file, text);
+			this.persisted = true;
+		});
 		this.saving = next.catch(() => {});
 		return next;
 	}
@@ -373,7 +426,7 @@ export class AssistantService {
 		this.emit({ type: 'status', busy: this.busy, status });
 	}
 	private async exclusive<T>(work: () => Promise<T>): Promise<T | undefined> {
-		if (this.busy || this.disposed || this.resetting) {
+		if (this.busy || this.disposed || this.resetting || this.options.isReverting?.()) {
 			return;
 		}
 		this.busy = true;
@@ -795,81 +848,25 @@ export class AssistantService {
 			this.resetting = false;
 		}
 	}
-	async history(): Promise<SnapshotRecord[]> {
-		await this.options.beforeHistory?.();
-		return this.store.list();
-	}
-	private validRecord(id: number): void {
-		if (!Number.isSafeInteger(id) || id < 1) {
-			throw new Error(m.invalidRecord);
+	async recordRevert(target: SnapshotRecord, record: SnapshotRecord): Promise<void> {
+		if (this.disposed || !record.changes?.length) {
+			return;
 		}
-	}
-	async diff(id: number, path: string): Promise<AssistantDiff> {
-		this.validRecord(id);
-		bookPath(path);
-		const record = await this.store.get(id);
-		const change = record?.changes?.find((change) => change.path === path);
-		if (!change) {
-			throw new Error(m.expired);
-		}
-		const text = async (hash?: string) => (hash ? new TextDecoder('utf-8').decode(await this.store.read(hash)) : '');
-		const canOpen =
-			change.after !== undefined &&
-			(await whereIs(this.options.root, path)) !== 'outside' &&
-			(await this.store.hashOf(path)) === change.after;
-		return {
-			path,
-			before: await text(change.before),
-			after: await text(change.after),
-			canOpen,
-			...((record?.kind === 'timed' || record?.kind === 'conflict') && { timed: true }),
-		};
-	}
-	async revert(id: number): Promise<{ blocked: Blocked[] }> {
-		this.validRecord(id);
-		return (
-			(await this.exclusive(async () => {
-				this.setStatus(m.reverting);
-				const outcome = await this.beforeTurn(async () => {
-					const target = await this.store.get(id);
-					const plan = target ? await this.store.preview(id) : undefined;
-					if (!target || !plan) {
-						throw new Error(m.expired);
-					}
-					if (plan.blocked.length) {
-						return { target, blocked: plan.blocked, noop: false };
-					}
-					if (!plan.write.length && !plan.remove.length) {
-						return { target, blocked: [] as Blocked[], noop: true };
-					}
-					const { record, blocked } = await this.store.revert(id);
-					return { target, record, blocked, noop: false };
-				});
-				if (outcome.noop) {
-					this.notice('info', outcome.target.kind === 'timed' || outcome.target.kind === 'conflict' ? m.noSnapshotRevert : m.noRevert);
-					return { blocked: [] };
-				}
-				const { target, record, blocked } = outcome;
-				if (record?.changes && !blocked.length) {
-					this.transcript.push({
-						kind: 'turn',
-						record: record.id,
-						stop: 'reverted',
-						...((target.kind === 'turn' || target.kind === 'revert') && { target: id }),
-						changes: record.changes,
-					});
-					this.notes.push(
-						revertNote(
-							record.changes.map((change) => change.path),
-							(await this.options.names()).language,
-						),
-					);
-					this.revertListeners.forEach((listener) => listener(record.changes!));
-					this.changed();
-				}
-				return { blocked };
-			})) ?? { blocked: [] }
+		this.transcript.push({
+			kind: 'turn',
+			record: record.id,
+			stop: 'reverted',
+			...((target.kind === 'turn' || target.kind === 'revert') && { target: target.id }),
+			changes: record.changes,
+		});
+		this.notes.push(
+			revertNote(
+				record.changes.map((change) => change.path),
+				(await this.options.names()).language,
+			),
 		);
+		this.changed();
+		await this.save();
 	}
 	async dispose(): Promise<void> {
 		this.disposed = true;
@@ -882,9 +879,10 @@ export class AssistantService {
 		await this.probingTask;
 		await this.running;
 		await this.configuring;
-		await this.save();
+		if (this.persisted || this.hasConversation() || this.notes.length > 0) {
+			await this.save();
+		}
 		this.listeners.clear();
 		this.turnListeners.clear();
-		this.revertListeners.clear();
 	}
 }

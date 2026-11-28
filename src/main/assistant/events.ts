@@ -19,8 +19,5 @@ function event() {
 	};
 }
 const turns = event();
-const reverts = event();
 export const onAssistantTurnEnded = turns.listen;
-export const onAssistantReverted = reverts.listen;
 export const assistantTurnEnded = turns.emit;
-export const assistantReverted = reverts.emit;

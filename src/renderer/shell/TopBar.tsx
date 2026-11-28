@@ -2,12 +2,12 @@ import { useState } from 'react';
 import { SplitButton, FindButton } from '../reference/ReferenceTools';
 import { TreeMenu } from '../scaffold/TreeMenu';
 import { zh } from '../../shared/strings';
-import { assistantEvents } from '../assistant/events';
 export function TopBar({
 	name,
 	canSaveToICloud = false,
 	savingToICloud = false,
 	saveToICloud,
+	openSnapshots,
 	left,
 	right,
 }: {
@@ -15,6 +15,7 @@ export function TopBar({
 	canSaveToICloud?: boolean;
 	savingToICloud?: boolean;
 	saveToICloud?(): void;
+	openSnapshots(): void;
 	left(): void;
 	right(): void;
 }) {
@@ -55,7 +56,7 @@ export function TopBar({
 				/>
 			) : null}
 			<span className="grow" />
-			<button aria-label={zh.assistantSnapshots} disabled={!name} onClick={() => window.dispatchEvent(new Event(assistantEvents.history))}>
+			<button aria-label={zh.assistantSnapshots} disabled={!name} onClick={openSnapshots}>
 				<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
 					<path d="M4 5.5h12v11H4zM6 3h8M2 9V7a7.5 7.5 0 1 1 0 6M2 9h4" />
 				</svg>
