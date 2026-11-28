@@ -247,32 +247,74 @@ export class SnapshotStore {
 		return manifest;
 	}
 
-	private async listTurns(): Promise<SnapshotRecord[]> {
-		const names = await fs.readdir(this.turns).catch(() => [] as string[]);
+	private async listTurns(strict = false): Promise<SnapshotRecord[]> {
+		let names: string[];
+		try {
+			names = await fs.readdir(this.turns);
+		} catch (error) {
+			if (missing(error) || !strict) {
+				return [];
+			}
+			throw error;
+		}
 		const records = await Promise.all(
-			names.filter((name) => name.endsWith('.json')).map(async (name) => parseRecord(await fs.readFile(path.join(this.turns, name), 'utf8'))),
+			names
+				.filter((name) => name.endsWith('.json'))
+				.map(async (name) => {
+					let text: string;
+					try {
+						text = await fs.readFile(path.join(this.turns, name), 'utf8');
+					} catch (error) {
+						if (!strict) {
+							return undefined;
+						}
+						throw error;
+					}
+					const parsed = parseRecord(text);
+					if (!parsed && strict) {
+						throw new Error(`corrupt snapshot record: ${name}`);
+					}
+					return parsed;
+				}),
 		);
 		return records.filter((record): record is SnapshotRecord => record !== undefined).sort((a, b) => a.id - b.id);
 	}
 
-	private async listTimed(): Promise<SnapshotRecord[]> {
-		const text = await fs.readFile(this.timedFile, 'utf8').catch(() => '');
-		if (!text) {
-			return [];
+	private async listTimed(strict = false): Promise<SnapshotRecord[]> {
+		let text: string;
+		try {
+			text = await fs.readFile(this.timedFile, 'utf8');
+		} catch (error) {
+			if (missing(error) || !strict) {
+				return [];
+			}
+			throw error;
 		}
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(text);
-		} catch {
+		} catch (error) {
+			if (strict) {
+				throw error;
+			}
 			return [];
 		}
 		if (!Array.isArray(parsed)) {
+			if (strict) {
+				throw new Error('corrupt timed snapshot records');
+			}
 			return [];
 		}
-		return parsed
-			.map((item) => parseRecord(JSON.stringify(item)))
-			.filter((record): record is SnapshotRecord => record?.kind === 'timed' || record?.kind === 'conflict')
-			.sort((a, b) => a.id - b.id);
+		const records: SnapshotRecord[] = [];
+		for (const item of parsed) {
+			const record = parseRecord(JSON.stringify(item));
+			if (record?.kind === 'timed' || record?.kind === 'conflict') {
+				records.push(record);
+			} else if (strict) {
+				throw new Error('corrupt timed snapshot record');
+			}
+		}
+		return records.sort((a, b) => a.id - b.id);
 	}
 
 	/** Every record that can be read, oldest first. */
@@ -317,7 +359,7 @@ export class SnapshotStore {
 		return this.exclusive(
 			() => this.scanAll(timedTrack ? this.timedObjects : this.objects),
 			async (files) => {
-				const [turns, timed] = await Promise.all([this.listTurns(), this.listTimed()]);
+				const [turns, timed] = await Promise.all([this.listTurns(true), this.listTimed(true)]);
 				if (timedTrack) {
 					const last = timed.at(-1)?.id ?? TIMED_ID_START;
 					const record: SnapshotRecord = { id: last + 1, time: this.nextTime([...turns, ...timed]), ...about, files };
@@ -346,7 +388,7 @@ export class SnapshotStore {
 		return this.exclusive(
 			() => this.scanAll(this.timedObjects),
 			async (files) => {
-				const [turns, timed] = await Promise.all([this.listTurns(), this.listTimed()]);
+				const [turns, timed] = await Promise.all([this.listTurns(true), this.listTimed(true)]);
 				const all = [...turns, ...timed].sort(byTime);
 				const latest = all.at(-1);
 				const previous = latest ? afterManifest(latest) : (baseline?.files ?? {});
@@ -384,7 +426,25 @@ export class SnapshotStore {
 	finish(id: number): Promise<Change[]> {
 		return this.exclusive(
 			async () => {
-				const record = await this.get(id);
+				let record: SnapshotRecord | undefined;
+				if (id > TIMED_ID_START) {
+					record = (await this.listTimed(true)).find((item) => item.id === id);
+				} else {
+					let text: string | undefined;
+					try {
+						text = await fs.readFile(this.recordFile(id), 'utf8');
+					} catch (error) {
+						if (!missing(error)) {
+							throw error;
+						}
+					}
+					if (text !== undefined) {
+						record = parseRecord(text);
+						if (!record) {
+							throw new Error(`corrupt snapshot record: ${id}`);
+						}
+					}
+				}
 				if (!record) {
 					return undefined;
 				}
@@ -397,7 +457,7 @@ export class SnapshotStore {
 				}
 				const changes = diff(found.record.files, found.after);
 				if (found.record.kind === 'conflict') {
-					const timed = await this.listTimed();
+					const timed = await this.listTimed(true);
 					await this.writeTimed(
 						changes.length
 							? timed.map((item) => (item.id === id ? { ...found.record, changes } : item))
@@ -420,7 +480,7 @@ export class SnapshotStore {
 			async () => undefined,
 			async () => {
 				if (id > TIMED_ID_START) {
-					const timed = await this.listTimed();
+					const timed = await this.listTimed(true);
 					if (timed.some((item) => item.id === id)) {
 						await this.writeTimed(timed.filter((item) => item.id !== id));
 					}
@@ -539,12 +599,12 @@ export class SnapshotStore {
 				await fs.rm(path.join(this.dir, name), { force: true });
 			}
 		}
-		const turns = await this.listTurns();
+		const turns = await this.listTurns(true);
 		const dropTurns = new Set(expired(turns.map((record) => record.id), this.keep()));
 		await Promise.all([...dropTurns].map((id) => fs.rm(this.recordFile(id), { force: true })));
 		await this.pruneObjects(this.objects, referenced(turns.filter((record) => !dropTurns.has(record.id))));
 
-		const timed = await this.listTimed();
+		const timed = await this.listTimed(true);
 		const dropTimed = new Set(expired(timed.map((record) => record.id), this.timedKeep()));
 		const keptTimed = timed.filter((record) => !dropTimed.has(record.id));
 		if (dropTimed.size) {

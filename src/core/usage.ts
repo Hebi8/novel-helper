@@ -173,9 +173,18 @@ export function sum(byModel: Record<string, Totals>): Totals {
 	return all;
 }
 
-/** Whether the day's estimated cost has reached the limit; a limit of 0 is no limit. */
+/** Whether the day's estimated API-key cost (excluding assistant estimates) has reached the limit; a limit of 0 is no limit. */
 export function overDailyLimit(ledger: Ledger, day: string, limit: number): boolean {
-	return limit > 0 && sum(totalsFor(ledger, day)).cost >= limit;
+	if (limit <= 0) {
+		return false;
+	}
+	let cost = 0;
+	for (const [key, totals] of Object.entries(totalsFor(ledger, day))) {
+		if (splitUsageKey(key).kind !== 'assistant') {
+			cost += totals.cost;
+		}
+	}
+	return cost >= limit;
 }
 
 /** Drops the days before the month before `today`'s. */

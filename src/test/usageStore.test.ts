@@ -3,9 +3,10 @@
 
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import fsp = require('node:fs/promises');
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { after, describe, test } from 'node:test';
+import { after, describe, mock, test } from 'node:test';
 import { UsageStore } from '../storage/usageStore';
 
 const MODEL = 'anthropic/claude-haiku-5-5';
@@ -129,5 +130,36 @@ describe('UsageStore', () => {
 		await store.load();
 		assert.equal(heard, 2);
 		assert.equal(store.today().unknown, 1);
+	});
+
+	test('corrupt or unreadable usage.json rejects add without resetting the ledger', async () => {
+		const dir = directory();
+		const first = new UsageStore(dir);
+		await first.add(MODEL, { input: 100, output: 10 }, 0.5);
+		const file = path.join(dir, 'usage.json');
+
+		// 1. Corrupt JSON must reject add and preserve original file bytes.
+		const corrupt = '{corrupt-usage';
+		fs.writeFileSync(file, corrupt);
+		const second = new UsageStore(dir);
+		await assert.rejects(second.add(MODEL, { input: 50, output: 5 }, 0.1));
+		assert.equal(fs.readFileSync(file, 'utf8'), corrupt);
+
+		// 2. Non-ENOENT read error (EACCES) must also reject add and preserve original file bytes.
+		const valid = JSON.stringify(first.current());
+		fs.writeFileSync(file, valid);
+		const realReadFile = fsp.readFile;
+		const deny = mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
+			if (String(args[0]) === file) {
+				throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+			}
+			return realReadFile(...args);
+		});
+		try {
+			await assert.rejects(new UsageStore(dir).add(MODEL, { input: 50, output: 5 }, 0.1), /permission denied/);
+			assert.equal(fs.readFileSync(file, 'utf8'), valid);
+		} finally {
+			deny.mock.restore();
+		}
 	});
 });

@@ -1079,4 +1079,45 @@ describe('timed snapshots', () => {
 			['turn', 'revert'],
 		);
 	});
+
+	test('corrupt or unreadable timed.json does not delete timed-objects or overwrite records during prune', async () => {
+		const one = story({ '正文/第1章.md': '初稿', '设定/雾港.md': '港' });
+		const seed = await one.store.seed();
+		one.write('正文/第1章.md', '手写一版');
+		const first = (await one.store.timed(seed))!;
+		assert.equal(first.kind, 'timed');
+		const neededHashes = [...referenced([first])];
+		assert.ok(neededHashes.length > 0);
+		const hasAllTimedObjects = () =>
+			neededHashes.every((hash) => fs.existsSync(path.join(one.store.dir, 'timed-objects', hash.slice(0, 2), hash.slice(2))));
+		assert.equal(hasAllTimedObjects(), true);
+
+		// 1. Corrupt JSON in timed.json: timed() and turn begin/finish prune must reject and preserve timed-objects + file.
+		const timedFile = path.join(one.store.dir, 'timed.json');
+		const corrupt = '{corrupt-timed-json';
+		fs.writeFileSync(timedFile, corrupt);
+		one.write('正文/第1章.md', '手写二版');
+		await assert.rejects(one.store.timed());
+		assert.equal(fs.readFileSync(timedFile, 'utf8'), corrupt);
+		assert.equal(hasAllTimedObjects(), true);
+
+		await assert.rejects(one.store.begin({ kind: 'turn', title: '助手轮' }));
+		assert.equal(hasAllTimedObjects(), true);
+		assert.deepEqual(await one.store.list(), []);
+
+		// 2. Unreadable timed.json (EACCES): timed() rejects and preserves timed-objects.
+		const realReadFile = fsp.readFile;
+		const deny = mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
+			if (String(args[0]) === timedFile) {
+				throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+			}
+			return realReadFile(...args);
+		});
+		try {
+			await assert.rejects(one.store.timed(), /permission denied/);
+			assert.equal(hasAllTimedObjects(), true);
+		} finally {
+			deny.mock.restore();
+		}
+	});
 });

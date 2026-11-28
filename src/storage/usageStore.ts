@@ -1,6 +1,7 @@
 // The usage totals, kept in a file in the extension's global storage so that
 // every window on this machine adds to the same numbers.
 
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { dayKey, type Ledger, overDailyLimit, prune, record, sum, totalsFor, type Totals, type Usage } from '../core/usage';
@@ -29,11 +30,20 @@ export class UsageStore {
 
 	/** The ledger on disk; undefined when there is no file yet. */
 	private async read(): Promise<Ledger | undefined> {
+		let text: string;
 		try {
-			return JSON.parse(await fs.readFile(this.file, 'utf8')) as Ledger;
-		} catch {
-			return undefined;
+			text = await fs.readFile(this.file, 'utf8');
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+				return undefined;
+			}
+			throw error;
 		}
+		const parsed: unknown = JSON.parse(text);
+		if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+			throw new Error('corrupt usage ledger');
+		}
+		return parsed as Ledger;
 	}
 
 	/** Reads the file again: other windows may have added to it. Waits for an addition that is being written. */
@@ -64,7 +74,14 @@ export class UsageStore {
 				record(ledger, dayKey(now), model, usage, cost);
 				prune(ledger, now);
 				if (await this.lock.holds(id)) {
-					await fs.writeFile(this.file, JSON.stringify(ledger));
+					const temporary = `${this.file}.${randomUUID()}.tmp`;
+					try {
+						await fs.writeFile(temporary, JSON.stringify(ledger));
+						await fs.rename(temporary, this.file);
+					} catch (error) {
+						await fs.rm(temporary, { force: true }).catch(() => {});
+						throw error;
+					}
 					this.ledger = ledger;
 					written = true;
 				}

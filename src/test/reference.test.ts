@@ -742,7 +742,7 @@ test('disposing aborted position requests waits for accounting and releases the 
 	});
 	const write = fs.writeFile;
 	t.mock.method(fs, 'writeFile', async (...args: Parameters<typeof fs.writeFile>) => {
-		if (String(args[0]) === join(f.root, 'usage/usage.json')) {
+		if (String(args[0]).startsWith(join(f.root, 'usage/usage.json'))) {
 			writing();
 			await writeAllowed;
 		}

@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
+	assistantUsageKey,
 	costOf,
 	dayKey,
 	dollars,
@@ -13,6 +14,7 @@ import {
 	record,
 	sum,
 	totalsFor,
+	usageKey,
 } from '../core/usage';
 import { PROVIDERS } from '../llm/providers';
 
@@ -137,6 +139,16 @@ describe('ledger', () => {
 		assert.equal(overLimit(0.5, '2026-11-13'), false, 'a new day starts from zero');
 		record(ledger, '2026-11-13', 'openaiCompatible/qwen3', { input: 5_000_000, output: 5_000_000 }, undefined);
 		assert.equal(overLimit(0.5, '2026-11-13'), false, 'requests without a price add no cost');
+	});
+
+	test('the daily limit ignores #assistant estimates while counting continuation and outline position costs', () => {
+		const ledger: Ledger = {};
+		record(ledger, '2026-11-14', assistantUsageKey('Fable 5.2'), { input: 10_000, output: 2000 }, 5);
+		assert.equal(overDailyLimit(ledger, '2026-11-14', 1), false);
+		record(ledger, '2026-11-14', usageKey('anthropic', 'claude-haiku-5-5'), { input: 1000, output: 100 }, 0.6);
+		assert.equal(overDailyLimit(ledger, '2026-11-14', 1), false);
+		record(ledger, '2026-11-14', usageKey('anthropic', 'claude-haiku-5-5', 'position'), { input: 1000, output: 10 }, 0.4);
+		assert.equal(overDailyLimit(ledger, '2026-11-14', 1), true);
 	});
 
 	test('keeps this month and the last', () => {
