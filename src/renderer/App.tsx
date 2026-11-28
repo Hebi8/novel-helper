@@ -87,6 +87,9 @@ export function App() {
 	const closingRef = useRef(false);
 	const setClosing = (value: boolean) => {
 		closingRef.current = value;
+		if (value) {
+			docs.endComposition();
+		}
 		setClosingState(value);
 	};
 	const setOpenResult = (next?: OpenResult) => {
@@ -212,7 +215,6 @@ export function App() {
 				return;
 			}
 			await window.novel.book.saveToICloud();
-			window.novel.window.flushed();
 		} catch (err) {
 			setSavingICloud(false);
 			setError(errorMessage(err));
@@ -517,6 +519,15 @@ export function App() {
 			}),
 			window.novel.window.onNotice(setError),
 		];
+		const blockLockedInput = (event: Event) => {
+			if (!isWindowLocked()) {
+				return;
+			}
+			event.preventDefault();
+			event.stopImmediatePropagation();
+		};
+		const blockedEvents = ['keydown', 'keypress', 'beforeinput', 'paste', 'drop'] as const;
+		blockedEvents.forEach((name) => window.addEventListener(name, blockLockedInput, true));
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (!isWindowLocked()) {
 				handleBookTabShortcut(event);
@@ -532,6 +543,7 @@ export function App() {
 		return () => {
 			alive = false;
 			unsubscribes.forEach((unsubscribe) => unsubscribe());
+			blockedEvents.forEach((name) => window.removeEventListener(name, blockLockedInput, true));
 			window.removeEventListener('keydown', onKeyDown, true);
 			window.removeEventListener('blur', onBlur);
 			docs.dispose();

@@ -304,3 +304,117 @@ test('double-clicking a recent book opens only one book window', async () => {
 		await expect.poll(() => contentPages(app).length).toBe(1);
 	}, true);
 });
+
+test('rename holds a book lock that blocks window close and concurrent exclusive operations, and rejects when the assistant is busy', async () => {
+	await withBook(async ({ page, app, book }) => {
+		await page.evaluate(
+			(args) =>
+				Promise.all([
+					window.novel.settings.set('assistant.agent', 'custom'),
+					window.novel.settings.set('assistant.command', args.command),
+					window.novel.settings.set('assistant.args', args.args),
+				]),
+			{
+				command: process.execPath,
+				args: ['--experimental-strip-types', resolve('src/test/fakeAgent.ts'), '--resume', '--close'],
+			},
+		);
+
+		// 1. Busy assistant blocks rename with the dedicated busy message.
+		await page.locator('.sidebar.right .segments').getByRole('button', { name: '助手', exact: true }).click();
+		await page.getByRole('textbox', { name: '给助手的消息' }).fill('wait');
+		await page.getByRole('button', { name: '发送', exact: true }).click();
+		await expect(page.getByRole('button', { name: '停止', exact: true })).toBeVisible();
+
+		const busyResult = await page.evaluate(
+			(file) =>
+				window.novel.structure.create({ action: 'rename', path: file, name: '被拦下的名字' }).then(
+					() => 'ok',
+					(err: Error) => err.message,
+				),
+			chapter,
+		);
+		expect(busyResult).toContain('助手正在处理这本书，请等它结束后再重命名');
+
+		await page.getByRole('button', { name: '停止', exact: true }).click();
+		await expect(page.getByRole('button', { name: '发送', exact: true })).toBeVisible();
+
+		// 2. While rename is mid-flight, the main-process book lock disables menus, blocks window close, and rejects concurrent exclusive ops.
+		await app.evaluate(() => {
+			const fs = process.getBuiltinModule('node:fs/promises')!;
+			const origWriteFile = fs.writeFile.bind(fs);
+			const state = globalThis as typeof globalThis & {
+				renamePaused?: boolean;
+				releaseRename?: () => void;
+				restoreWriteFile?: () => void;
+			};
+			state.renamePaused = false;
+			const gate = new Promise<void>((resolve) => {
+				state.releaseRename = resolve;
+			});
+			state.restoreWriteFile = () => {
+				fs.writeFile = origWriteFile;
+			};
+			fs.writeFile = (async (...args: Parameters<typeof origWriteFile>) => {
+				if (!state.renamePaused && String(args[0]).includes('带锁重命名')) {
+					state.renamePaused = true;
+					await gate;
+				}
+				return origWriteFile(...args);
+			}) as typeof fs.writeFile;
+		});
+
+		try {
+			const tree = page.getByRole('tree', { name: '章节', exact: true });
+			await tree.getByRole('button', { name: '第2章 灯塔', exact: true }).click({ button: 'right' });
+			await page.getByRole('menuitem', { name: '重命名', exact: true }).click();
+			const dialog = page.getByRole('dialog', { name: '重命名', exact: true });
+			await dialog.getByRole('textbox').fill('带锁重命名');
+			await dialog.getByRole('button', { name: '确定', exact: true }).click();
+
+			await expect.poll(() => app.evaluate(() => (globalThis as { renamePaused?: boolean }).renamePaused)).toBe(true);
+
+			// Window close and File -> 打开… are blocked while rename holds the book lock.
+			const openEnabledWhileRenaming = await app.evaluate(({ Menu, BrowserWindow }) => {
+				BrowserWindow.getAllWindows()[0].close();
+				const fileMenu = Menu.getApplicationMenu()!.items.find((item) => item.label === '文件')!;
+				return fileMenu.submenu!.items.find((item) => item.label === '打开…')!.enabled;
+			});
+			expect(openEnabledWhileRenaming).toBe(false);
+			expect(page.isClosed()).toBe(false);
+
+			// Concurrent exclusive operations (another rename / saveToICloud) are rejected immediately.
+			const concurrentError = await page.evaluate(
+				(file) =>
+					window.novel.structure.create({ action: 'rename', path: file, name: '并发改名' }).then(
+						() => 'ok',
+						(err: Error) => err.message,
+					),
+				chapter,
+			);
+			expect(concurrentError).toContain('另一项操作正在进行');
+
+			// Release rename -> completes, re-enables menus, and updates the file on disk.
+			await app.evaluate(() => {
+				const state = globalThis as { releaseRename?: () => void; restoreWriteFile?: () => void };
+				state.restoreWriteFile?.();
+				state.releaseRename?.();
+			});
+
+			const renamedPath = '正文/第一卷 雾港/第一幕 来信/带锁重命名.md';
+			await expect(page.locator('.editor:visible .cm-content')).toHaveAttribute('aria-label', renamedPath);
+			expect(await readFile(join(book, renamedPath), 'utf8')).toContain('林小满');
+			const openEnabledAfter = await app.evaluate(({ Menu }) => {
+				const fileMenu = Menu.getApplicationMenu()!.items.find((item) => item.label === '文件')!;
+				return fileMenu.submenu!.items.find((item) => item.label === '打开…')!.enabled;
+			});
+			expect(openEnabledAfter).toBe(true);
+		} finally {
+			await app.evaluate(() => {
+				const state = globalThis as { releaseRename?: () => void; restoreWriteFile?: () => void };
+				state.restoreWriteFile?.();
+				state.releaseRename?.();
+			});
+		}
+	});
+});

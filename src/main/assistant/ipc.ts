@@ -1,4 +1,3 @@
-import { zh } from '../../shared/strings';
 import { app, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,11 +15,6 @@ import { AssistantRegistry } from './registry';
 const services = new AssistantRegistry();
 export function isAssistantBusy(root: string): boolean {
 	return services.busy(root);
-}
-export async function prepareBookRename(root: string): Promise<void> {
-	if (services.busy(root)) {
-		throw new Error(zh.renameBusy);
-	}
 }
 export function notifyAssistantSettingsChanged(): void {
 	void services.each((service) => service.refreshOptions());

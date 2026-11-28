@@ -1,7 +1,8 @@
 import { BookOpenings } from './window/opening';
 import { BookWindow } from './window/bookWindow';
-import { isAssistantBusy, prepareBookRename } from './assistant/ipc';
+import { isAssistantBusy } from './assistant/ipc';
 import { BookSnapshots } from './assistant/snapshots';
+import { runExclusiveBookOperation, type BookLockKind } from './book/exclusive';
 import { prepareOpen } from './scaffold/initialize';
 import { resolveBookRoot, restoreBooks } from './window/reopen';
 import { app, BrowserWindow, webContents } from 'electron';
@@ -85,8 +86,7 @@ if (!app.requestSingleInstanceLock()) {
 		const openings = new BookOpenings();
 		const initialResults = new Map<number, OpenResult>();
 		const initialNotices = new Map<number, string>();
-		const savingToICloud = new Map<number, 'copying' | 'closing'>();
-		const trashing = new Set<number>();
+		const bookLocks = new Map<number, BookLockKind>();
 		const recentTitles = new Map<string, string>();
 		const preloadPath = join(__dirname, '../preload/index.js');
 		let settingsWindow: BrowserWindow | undefined;
@@ -148,8 +148,7 @@ if (!app.requestSingleInstanceLock()) {
 					books,
 					initialResults,
 					initialNotices,
-					savingToICloud,
-					trashing,
+					bookLocks,
 					settings,
 					windows,
 					completion,
@@ -176,7 +175,6 @@ if (!app.requestSingleInstanceLock()) {
 		const focusedBookSenderId = () => (isSettingsFocused() ? undefined : mainShell?.activeSenderId());
 
 		const context: MainContext = {
-			prepareBookRename,
 			isBookBusy: isAssistantBusy,
 			hasFocusedBook: () => {
 				const id = focusedBookSenderId();
@@ -190,35 +188,29 @@ if (!app.requestSingleInstanceLock()) {
 				const book = id !== undefined ? books.get(id) : undefined;
 				return Boolean(book && !book.inICloud);
 			},
-			isFocusedBookSavingToICloud: () => {
-				const id = focusedBookSenderId();
-				return Boolean(id !== undefined && savingToICloud.has(id));
-			},
-			setSavingToICloud: (senderId, state) => {
-				if (state) {
-					savingToICloud.set(senderId, state);
-				} else {
-					savingToICloud.delete(senderId);
-				}
-				mainShell?.publishTabBar();
-				installMenu(context);
-			},
-			isSavingToICloud: (senderId) => savingToICloud.has(senderId),
-			isFocusedBookTrashing: () => {
-				const id = focusedBookSenderId();
-				return Boolean(id !== undefined && trashing.has(id));
-			},
-			setTrashing: (senderId, active) => {
-				if (active) {
-					trashing.add(senderId);
-				} else {
-					trashing.delete(senderId);
-				}
-				mainShell?.publishTabBar();
-				installMenu(context);
-			},
 			isMainWindowLocked: () => Boolean(mainShell?.isLocked()),
-			isWindowClosing: () => Boolean(mainShell?.isClosingWindow()),
+			isViewClosing: (event) => Boolean(mainShell?.isViewClosing(event.sender.id)),
+			runExclusiveBookOp: (senderId, kind, work, options) =>
+				runExclusiveBookOperation(
+					{
+						locks: bookLocks,
+						bookForSender: (id) => books.get(id),
+						isBookBusy: isAssistantBusy,
+						isClosing: (id) => Boolean(mainShell?.isViewClosing(id)),
+						cancelCompletion: (owner) => completion.cancel(owner),
+						closeBookCompletion: (root) => completion.closeBook(root),
+						drainCompletion: (owner) => completion.drain(owner),
+						writeSnapshot: (root, task, shouldSchedule) => snapshots.write(root, task, shouldSchedule),
+						onLockChanged: () => {
+							mainShell?.publishTabBar();
+							installMenu(context);
+						},
+					},
+					senderId,
+					kind,
+					work,
+					options,
+				),
 			isFocusMode: (event) => Boolean(mainShell?.ownsSender(event.sender.id) && mainShell.isFocusMode()),
 			reindexBooks: async () => {
 				await Promise.all([...books.values()].map((book) => book.reconfigure(settings.get())));
@@ -353,7 +345,7 @@ if (!app.requestSingleInstanceLock()) {
 							}
 							const shell = ensureMainShell();
 							if (options?.replaceSender && source) {
-								shell.replaceBook(source.id, prepared.index!, options.notice);
+								await shell.replaceBook(source.id, prepared.index!, options.notice);
 							} else {
 								shell.openBook(prepared.index!, {
 									notice: options?.notice,

@@ -2,7 +2,6 @@ import { channels } from '../../shared/api';
 import { ipcMain, shell } from 'electron';
 import type { MainContext } from '../context';
 import type { NamesLanguage } from '../../core/story';
-import { zh } from '../../shared/strings';
 import type { StructureAction, StructureInput, TrashPreview, TrashTarget } from '../../shared/structure';
 import { initialization, initialize } from './initialize';
 import { structureSuggestion, createStructure } from './structure';
@@ -24,47 +23,30 @@ export function registerScaffold(ctx: MainContext): void {
 		structureSuggestion(ctx.bookFor(event)!, action, path),
 	);
 	ipcMain.handle(channels.structureCreate, async (event, input: StructureInput) => {
-		const book = ctx.bookFor(event)!;
 		if (input.action !== 'rename') {
+			const book = ctx.bookFor(event)!;
 			return ctx.snapshots.write(book.root, async () => ({ path: await createStructure(book, input) }));
 		}
-		const plan = await renamePlan(book, input.path!, input.name);
-		if (!plan.length) {
-			return { renames: [] };
-		}
-		await ctx.prepareBookRename(book.root);
-		ctx.completion.cancel(String(event.sender.id));
-		const buoys = ctx.completion.buoys(book);
-		await buoys.dispose();
-		ctx.completion.closeBook(book.root);
-		await ctx.completion.drain(String(event.sender.id));
-		return ctx.snapshots.write(book.root, () => book.exclusive(() => renameBook(book, plan)));
+		return ctx.runExclusiveBookOp(
+			event.sender.id,
+			'renaming',
+			async (book) => {
+				const plan = await renamePlan(book, input.path!, input.name);
+				if (!plan.length) {
+					return { renames: [] };
+				}
+				return book.exclusive(() => renameBook(book, plan));
+			},
+			{ shouldSchedule: (result) => result.renames.length > 0 },
+		);
 	});
 	ipcMain.handle(channels.structureTrashPlan, (event, target: TrashTarget) => trashPlan(ctx.bookFor(event)!, target));
-	ipcMain.handle(channels.structureTrash, async (event, plan: TrashPreview) => {
-		const senderId = event.sender.id;
-		const book = ctx.bookFor(event)!;
-		ctx.setTrashing(senderId, true);
-		try {
-			if (ctx.isBookBusy(book.root)) {
-				throw new Error(zh.trashBusy);
-			}
-			ctx.completion.cancel(String(senderId));
-			await ctx.completion.buoys(book).dispose();
-			ctx.completion.closeBook(book.root);
-			await ctx.completion.drain(String(senderId));
-			return await ctx.snapshots.write(
-				book.root,
-				() => {
-					if (ctx.isBookBusy(book.root)) {
-						throw new Error(zh.trashBusy);
-					}
-					return book.exclusive(() => executeTrash(book, plan, (fullPath) => shell.trashItem(fullPath)));
-				},
-				(result) => result.trashed.length > 0,
-			);
-		} finally {
-			ctx.setTrashing(senderId, false);
-		}
-	});
+	ipcMain.handle(channels.structureTrash, (event, plan: TrashPreview) =>
+		ctx.runExclusiveBookOp(
+			event.sender.id,
+			'trashing',
+			(book) => book.exclusive(() => executeTrash(book, plan, (fullPath) => shell.trashItem(fullPath))),
+			{ shouldSchedule: (result) => result.trashed.length > 0 },
+		),
+	);
 }

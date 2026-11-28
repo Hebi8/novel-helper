@@ -7,8 +7,6 @@ import type { MainContext } from '../context';
 export type MenuContext = Pick<
 	MainContext,
 	| 'isMainWindowLocked'
-	| 'isFocusedBookSavingToICloud'
-	| 'isFocusedBookTrashing'
 	| 'hasFocusedBook'
 	| 'bookTabs'
 	| 'recentBooks'
@@ -64,7 +62,7 @@ export function formatRecentBookLabels(items: readonly ListedBook[]): string[] {
 }
 
 export function buildMenuTemplate(ctx: MenuContext, handlers: MenuHandlers): MenuItemConstructorOptions[] {
-	const saving = ctx.isMainWindowLocked() || ctx.isFocusedBookSavingToICloud() || ctx.isFocusedBookTrashing();
+	const saving = ctx.isMainWindowLocked();
 	const hasBook = ctx.hasFocusedBook();
 	const bookTabs = ctx.bookTabs();
 	const recent = ctx.recentBooks();

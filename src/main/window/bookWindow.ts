@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { zh } from '../../shared/strings';
 import { channels, type BookTabItem, type OpenResult, type TabBarState } from '../../shared/api';
 import type { BookSnapshots } from '../assistant/snapshots';
+import type { BookLockKind } from '../book/exclusive';
 import type { BookIndex } from '../book/indexer';
 import type { CompletionService } from '../completion/service';
 import type { SettingsStore } from '../settings/store';
@@ -17,6 +18,7 @@ interface TabEntry {
 	view: WebContentsView;
 	index?: BookIndex;
 	ready: boolean;
+	closing: boolean;
 	closeGate: CloseGate;
 	disposeListeners: () => void;
 	flushPromise?: Promise<boolean>;
@@ -29,8 +31,7 @@ export interface BookWindowOptions {
 	books: Map<number, BookIndex>;
 	initialResults: Map<number, OpenResult>;
 	initialNotices: Map<number, string>;
-	savingToICloud: Map<number, 'copying' | 'closing'>;
-	trashing: Set<number>;
+	bookLocks: Map<number, BookLockKind>;
 	settings: SettingsStore;
 	windows: WindowStore;
 	completion: CompletionService;
@@ -64,7 +65,6 @@ export class BookWindow {
 	readonly window: BrowserWindow;
 	private readonly tabBar: WebContentsView;
 	private readonly tabs: TabEntry[] = [];
-	private readonly retiringTabs = new Map<number, TabEntry>();
 	private activeId: number | undefined;
 	private focusMode = false;
 	private menuExpanded = false;
@@ -119,26 +119,20 @@ export class BookWindow {
 	}
 
 	private readonly onFlushed = (event: Electron.IpcMainEvent, saved = true) => {
-		const retiring = this.retiringTabs.get(event.sender.id);
-		if (retiring) {
-			this.retiringTabs.delete(retiring.id);
-			void this.options.completion.drain(String(retiring.id)).finally(() => {
-				this.teardownTabEntry(retiring);
-				this.publishTabBar();
-				this.options.onStateChanged();
-			});
-			return;
-		}
 		const tab = this.tabs.find((item) => item.id === event.sender.id);
 		tab?.resolveFlush?.(saved !== false);
 	};
 
 	isTransferLocked(): boolean {
-		return this.tabs.some((tab) => this.options.savingToICloud.get(tab.id) === 'copying' || this.options.trashing.has(tab.id));
+		return this.options.bookLocks.size > 0;
 	}
 
 	isClosingWindow(): boolean {
 		return this.closingWindow;
+	}
+
+	isViewClosing(senderId: number): boolean {
+		return this.closingWindow || Boolean(this.tabs.find((tab) => tab.id === senderId)?.closing);
 	}
 
 	isLocked(): boolean {
@@ -172,7 +166,7 @@ export class BookWindow {
 	}
 
 	ownsSender(senderId: number): boolean {
-		return this.tabBar.webContents.id === senderId || this.tabs.some((tab) => tab.id === senderId) || this.retiringTabs.has(senderId);
+		return this.tabBar.webContents.id === senderId || this.tabs.some((tab) => tab.id === senderId);
 	}
 
 	markReady(senderId: number): void {
@@ -253,14 +247,13 @@ export class BookWindow {
 		}
 	}
 
-	replaceBook(oldSenderId: number, newIndex: BookIndex, notice?: string): void {
+	async replaceBook(oldSenderId: number, newIndex: BookIndex, notice?: string): Promise<void> {
 		const pos = this.tabs.findIndex((tab) => tab.id === oldSenderId);
 		const oldTab = pos !== -1 ? this.tabs[pos] : undefined;
 		const entry = this.createTabEntry(newIndex, notice);
 		if (oldTab && oldTab.index) {
 			this.tabs[pos] = entry;
 			oldTab.view.setVisible(false);
-			this.retiringTabs.set(oldTab.id, oldTab);
 			this.options.windows.replaceOpen(oldTab.index.root, newIndex.root);
 			if (this.activeId === oldTab.id) {
 				this.activeId = entry.id;
@@ -275,6 +268,13 @@ export class BookWindow {
 		this.layout();
 		this.publishTabBar();
 		this.options.onStateChanged();
+		if (oldTab && oldTab.index) {
+			await this.options.completion.closeBook(oldTab.index.root);
+			await this.options.completion.drain(String(oldTab.id));
+			this.teardownTabEntry(oldTab);
+			this.publishTabBar();
+			this.options.onStateChanged();
+		}
 	}
 
 	openWelcome(result?: OpenResult, notice?: string): void {
@@ -357,42 +357,51 @@ export class BookWindow {
 			this.window.close();
 			return true;
 		}
-		if (tab.ready && tab.closeGate.needsFlush()) {
-			const saved = await this.flushTab(tab);
-			if (!saved || this.isTransferLocked() || !this.tabs.includes(tab)) {
-				if (!saved && this.tabs.includes(tab) && !this.closingWindow) {
-					this.selectTab(tab.id);
+		let keepFrozen = false;
+		this.setTabClosing(tab, true);
+		try {
+			if (tab.ready && tab.closeGate.needsFlush()) {
+				const saved = await this.flushTab(tab);
+				if (!saved || this.isTransferLocked() || !this.tabs.includes(tab)) {
+					if (!saved && this.tabs.includes(tab) && !this.closingWindow) {
+						this.selectTab(tab.id);
+					}
+					return false;
 				}
+			}
+			await this.options.completion.closeBook(tab.index.root);
+			await this.options.completion.drain(String(tab.id));
+			tab.closeGate.acknowledge();
+			const pos = this.tabs.indexOf(tab);
+			if (pos === -1) {
 				return false;
 			}
-		}
-		await this.options.completion.buoys(tab.index).dispose();
-		await this.options.completion.drain(String(tab.id));
-		tab.closeGate.acknowledge();
-		const pos = this.tabs.indexOf(tab);
-		if (pos === -1) {
-			return false;
-		}
-		this.tabs.splice(pos, 1);
-		if (this.tabs.length === 0) {
-			if (this.focusMode) {
-				this.setFocusMode(false);
+			keepFrozen = true;
+			this.tabs.splice(pos, 1);
+			if (this.tabs.length === 0) {
+				if (this.focusMode) {
+					this.setFocusMode(false);
+				}
+				this.options.windows.closed(tab.index.root, undefined);
+				this.openWelcome();
+			} else {
+				if (this.activeId === tab.id) {
+					const next = this.tabs[Math.min(pos, this.tabs.length - 1)];
+					this.activeId = next.id;
+					this.window.setTitle(next.index ? next.index.title : zh.app);
+				}
+				this.options.windows.closed(tab.index.root, this.activeTab()?.index?.root);
+				this.layout();
 			}
-			this.options.windows.closed(tab.index.root, undefined);
-			this.openWelcome();
-		} else {
-			if (this.activeId === tab.id) {
-				const next = this.tabs[Math.min(pos, this.tabs.length - 1)];
-				this.activeId = next.id;
-				this.window.setTitle(next.index ? next.index.title : zh.app);
+			this.teardownTabEntry(tab);
+			this.publishTabBar();
+			this.options.onStateChanged();
+			return true;
+		} finally {
+			if (!keepFrozen && this.tabs.includes(tab)) {
+				this.setTabClosing(tab, false);
 			}
-			this.options.windows.closed(tab.index.root, this.activeTab()?.index?.root);
-			this.layout();
 		}
-		this.teardownTabEntry(tab);
-		this.publishTabBar();
-		this.options.onStateChanged();
-		return true;
 	}
 
 	showAndFocus(): void {
@@ -466,6 +475,7 @@ export class BookWindow {
 			view,
 			index,
 			ready: false,
+			closing: false,
 			closeGate,
 			disposeListeners: () => {
 				while (unsubscribes.length) {
@@ -485,7 +495,7 @@ export class BookWindow {
 			if (index && this.focusMode && !view.webContents.isDestroyed()) {
 				view.webContents.send(channels.focusChanged, true);
 			}
-			if (this.closingWindow && !view.webContents.isDestroyed()) {
+			if ((this.closingWindow || entry.closing) && !view.webContents.isDestroyed()) {
 				view.webContents.send(channels.closingChanged, true);
 			}
 			if (!this.options.testing && !this.window.isDestroyed() && !this.window.isVisible()) {
@@ -521,8 +531,7 @@ export class BookWindow {
 		this.options.books.delete(entry.id);
 		this.options.initialResults.delete(entry.id);
 		this.options.initialNotices.delete(entry.id);
-		this.options.savingToICloud.delete(entry.id);
-		this.options.trashing.delete(entry.id);
+		this.options.bookLocks.delete(entry.id);
 		if (entry.index) {
 			entry.index.dispose();
 			this.options.onBookClosed(entry.index.root);
@@ -579,6 +588,20 @@ export class BookWindow {
 		});
 	}
 
+	private sendClosingState(tab: TabEntry): void {
+		if (!tab.view.webContents.isDestroyed()) {
+			tab.view.webContents.send(channels.closingChanged, tab.closing || this.closingWindow);
+		}
+	}
+
+	private setTabClosing(tab: TabEntry, closing: boolean): void {
+		if (tab.closing === closing) {
+			return;
+		}
+		tab.closing = closing;
+		this.sendClosingState(tab);
+	}
+
 	private setClosingWindow(closing: boolean): void {
 		if (this.closingWindow === closing) {
 			return;
@@ -589,9 +612,7 @@ export class BookWindow {
 			this.layout();
 		}
 		for (const tab of this.tabs) {
-			if (!tab.view.webContents.isDestroyed()) {
-				tab.view.webContents.send(channels.closingChanged, closing);
-			}
+			this.sendClosingState(tab);
 		}
 		this.publishTabBar();
 		this.options.onStateChanged();
@@ -648,7 +669,7 @@ export class BookWindow {
 			}
 			for (const tab of [...this.tabs]) {
 				if (tab.index) {
-					await this.options.completion.buoys(tab.index).dispose();
+					await this.options.completion.closeBook(tab.index.root);
 				}
 				await this.options.completion.drain(String(tab.id));
 				tab.closeGate.acknowledge();
@@ -671,9 +692,8 @@ export class BookWindow {
 
 	private handleWindowClosed(): void {
 		ipcMain.removeListener(channels.flushed, this.onFlushed);
-		const allTabs = [...this.tabs, ...this.retiringTabs.values()];
+		const allTabs = [...this.tabs];
 		this.tabs.length = 0;
-		this.retiringTabs.clear();
 		this.activeId = undefined;
 		if (!this.options.isQuitting()) {
 			this.options.windows.value.open = [];

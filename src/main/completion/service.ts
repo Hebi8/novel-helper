@@ -14,6 +14,7 @@ import type { ProviderId } from '../../llm/providers';
 import { LINE_END_REST } from '../../shared/completion';
 export class CompletionService {
 	private positions = new Map<string, Buoys>();
+	private closingPositions = new Map<string, Promise<void>>();
 	private runs = new Map<string, RunRecord>();
 	onPositionChanged: (root: string) => void = () => {};
 	onReportChanged: () => void = () => {};
@@ -40,9 +41,26 @@ export class CompletionService {
 		}
 		return service;
 	}
-	closeBook(root: string): void {
-		this.positions.get(root)?.dispose();
+	async closeBook(root: string): Promise<void> {
+		const service = this.positions.get(root);
 		this.positions.delete(root);
+		const pending = this.closingPositions.get(root);
+		if (!service) {
+			if (pending) {
+				await pending;
+			}
+			return;
+		}
+		const task = (async () => {
+			await pending;
+			await service.dispose();
+		})().finally(() => {
+			if (this.closingPositions.get(root) === task) {
+				this.closingPositions.delete(root);
+			}
+		});
+		this.closingPositions.set(root, task);
+		await task;
 	}
 	async report(owner: string, kind: ReportKind): Promise<string> {
 		if (kind === 'report') {

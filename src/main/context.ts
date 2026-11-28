@@ -2,6 +2,7 @@ import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
 import type { SettingsStore } from './settings/store';
 import type { SecretStore } from './secrets/store';
 import type { CompletionService } from './completion/service';
+import type { BookLockKind, ExclusiveBookOpOptions } from './book/exclusive';
 import type { BookIndex } from './book/indexer';
 import type { WindowStore } from './window/state';
 import type { BookSnapshots } from './assistant/snapshots';
@@ -15,17 +16,17 @@ export interface OpenBookOptions {
 }
 export interface MainContext {
 	reindexBooks(): Promise<void>;
-	prepareBookRename(root: string): Promise<void>;
 	isBookBusy(root: string): boolean;
 	hasFocusedBook(): boolean;
 	canSaveFocusedBookToICloud(): boolean;
-	isFocusedBookSavingToICloud(): boolean;
-	setSavingToICloud(senderId: number, state: 'copying' | 'closing' | undefined): void;
-	isSavingToICloud(senderId: number): boolean;
-	isFocusedBookTrashing(): boolean;
-	setTrashing(senderId: number, active: boolean): void;
 	isMainWindowLocked(): boolean;
-	isWindowClosing(): boolean;
+	isViewClosing(event: Pick<IpcMainInvokeEvent, 'sender'>): boolean;
+	runExclusiveBookOp<T>(
+		senderId: number,
+		kind: BookLockKind,
+		work: (book: BookIndex) => Promise<T>,
+		options?: ExclusiveBookOpOptions<T>,
+	): Promise<T>;
 	isFocusMode(event: Pick<IpcMainInvokeEvent, 'sender'>): boolean;
 	settings: SettingsStore;
 	secrets: SecretStore;

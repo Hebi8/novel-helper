@@ -15,6 +15,8 @@ import { cp, mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BookIndex, findStories } from '../main/book/indexer';
+import { runExclusiveBookOperation, type BookLockKind } from '../main/book/exclusive';
+import { BookSnapshots } from '../main/assistant/snapshots';
 import { BookWordsService } from '../main/book/words';
 import { atomicWrite } from '../main/book/files';
 import { SettingsStore } from '../main/settings/store';
@@ -716,8 +718,6 @@ test('buildMenuTemplate enables global usageReport without a focused book, disab
 	const sent: string[] = [];
 	const ctx: MenuContext = {
 		isMainWindowLocked: () => false,
-		isFocusedBookSavingToICloud: () => false,
-		isFocusedBookTrashing: () => false,
 		hasFocusedBook: () => false,
 		bookTabs: () => [],
 		recentBooks: () => [
@@ -824,4 +824,136 @@ test('BookIndex distinguishes missing files from empty files and recreates missi
 	await fs.symlink(outsideDir, join(book, '正文/外链卷'));
 	await assert.rejects(index.save('正文/外链卷/逃逸.md', '内容', '', true), /符号链接/);
 	assert.equal(nativeFs.existsSync(join(outsideDir, '逃逸.md')), false);
+});
+
+test('runExclusiveBookOperation holds a single lock, awaits closeBook buoy disposal, generates renamePlan inside snapshots.write, and checks assistant busy', async (t) => {
+	const { root, book, index } = await fixture(t);
+	const userData = join(root, 'userData');
+	await mkdir(userData, { recursive: true });
+	const settings = new SettingsStore(userData);
+	settings.set('snapshots.intervalMinutes', 0);
+	const usage = new UsageStore(join(userData, 'usage'));
+	const completion = new CompletionService(settings, usage, () => undefined);
+	const snapshots = new BookSnapshots(userData, () => settings.get());
+	await snapshots.open(book);
+
+	// Make CompletionService.closeBook wait on an in-flight buoy dispose cleanly, including concurrent closeBook callers.
+	let releaseBuoy!: () => void;
+	const buoyBlocked = new Promise<void>((resolve) => {
+		releaseBuoy = resolve;
+	});
+	const buoys = completion.buoys(index);
+	let disposeStarted = false;
+	let disposeFinished = false;
+	t.mock.method(buoys, 'dispose', async () => {
+		disposeStarted = true;
+		await buoyBlocked;
+		disposeFinished = true;
+	});
+
+	const locks = new Map<number, BookLockKind>();
+	let lockNotifications = 0;
+	let assistantBusy = false;
+	let closing = false;
+	const deps = {
+		locks,
+		bookForSender: (id: number) => (id === 1 ? index : undefined),
+		isBookBusy: () => assistantBusy,
+		isClosing: () => closing,
+		cancelCompletion: (owner: string) => completion.cancel(owner),
+		closeBookCompletion: (bookRoot: string) => completion.closeBook(bookRoot),
+		drainCompletion: (owner: string) => completion.drain(owner),
+		writeSnapshot: <T>(bookRoot: string, work: () => Promise<T>, shouldSchedule?: (result: T) => boolean) =>
+			snapshots.write(bookRoot, work, shouldSchedule),
+		onLockChanged: () => {
+			lockNotifications++;
+		},
+	};
+
+	// Queue an earlier snapshots.write that creates a companion summary before renamePlan runs.
+	let releasePriorWrite!: () => void;
+	const priorGate = new Promise<void>((resolve) => {
+		releasePriorWrite = resolve;
+	});
+	const newSummary = chapter.replace('正文/', '摘要/');
+	const priorWrite = snapshots.write(book, async () => {
+		await priorGate;
+		await mkdir(join(book, '摘要/第一卷 雾港/第一幕 来信'), { recursive: true });
+		await writeFile(join(book, newSummary), '队列内新写的摘要');
+		await index.refresh(newSummary);
+	});
+
+	let planSeen = 0;
+	const renameOp = runExclusiveBookOperation(
+		deps,
+		1,
+		'renaming',
+		async (liveBook) => {
+			const plan = await renamePlan(liveBook, chapter, '第2章 新灯塔');
+			planSeen = plan.length;
+			return liveBook.exclusive(() => renameBook(liveBook, plan));
+		},
+		{ shouldSchedule: (result) => result.renames.length > 0 },
+	);
+
+	// Lock is held synchronously before any await, blocking concurrent exclusive operations.
+	assert.equal(locks.get(1), 'renaming');
+	assert.equal(lockNotifications, 1);
+	await assert.rejects(
+		runExclusiveBookOperation(deps, 1, 'trashing', async () => 'nope'),
+		/另一项操作正在进行/,
+	);
+
+	// Concurrent closeBook waits until the first buoy disposal finishes.
+	const secondClose = completion.closeBook(book);
+	await sleep(20);
+	assert.equal(disposeStarted, true);
+	assert.equal(disposeFinished, false);
+	assert.equal(planSeen, 0);
+
+	releaseBuoy();
+	await secondClose;
+	assert.equal(disposeFinished, true);
+
+	// renamePlan still waits behind the earlier snapshots.write before running.
+	await sleep(20);
+	assert.equal(planSeen, 0);
+	releasePriorWrite();
+	await priorWrite;
+
+	const renamed = await renameOp;
+	assert.equal(renamed.error, undefined);
+	assert.equal(locks.size, 0);
+	assert.equal(lockNotifications, 2);
+	// renamePlan saw the companion summary created by priorWrite inside the queue.
+	const renamedSummary = movedPath(newSummary, renamed.renames);
+	assert.equal(await readFile(join(book, renamedSummary), 'utf8'), '队列内新写的摘要');
+
+	// Assistant becoming busy while queued rejects before work runs and releases the lock.
+	let releaseBlocker!: () => void;
+	const blockerGate = new Promise<void>((resolve) => {
+		releaseBlocker = resolve;
+	});
+	const blocker = snapshots.write(book, () => blockerGate);
+	let ranWhileBusy = false;
+	const queuedOp = runExclusiveBookOperation(deps, 1, 'renaming', async () => {
+		ranWhileBusy = true;
+		return { renames: [] };
+	});
+	assert.equal(locks.get(1), 'renaming');
+	assistantBusy = true;
+	releaseBlocker();
+	await blocker;
+	await assert.rejects(queuedOp, /助手正在处理这本书，请等它结束后再重命名/);
+	assert.equal(ranWhileBusy, false);
+	assert.equal(locks.size, 0);
+
+	// Closing views reject new exclusive book operations without acquiring the lock.
+	assistantBusy = false;
+	closing = true;
+	await assert.rejects(
+		runExclusiveBookOperation(deps, 1, 'savingToICloud', async () => undefined),
+		/另一项操作正在进行/,
+	);
+	assert.equal(locks.size, 0);
 });

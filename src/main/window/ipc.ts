@@ -21,7 +21,7 @@ export function registerWindow(ctx: MainContext): void {
 			openResult: ctx.initialResult(event),
 			notice: ctx.initialNotice(event),
 			focus: ctx.isFocusMode(event),
-			closing: ctx.isWindowClosing(),
+			closing: ctx.isViewClosing(event),
 			icloudAvailable,
 			icloudBooks: !index && icloudAvailable ? await bookEntries(await listICloudBooks()) : [],
 			recent: await bookEntries(ctx.windows.value.recent),

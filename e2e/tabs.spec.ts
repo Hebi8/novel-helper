@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fakeServer, stream, openaiText, openaiUsage, OPENAI_END } from '../src/test/fakeServer';
 import {
 	contentPages,
 	firstContentPage,
@@ -947,6 +948,197 @@ test('TabBar ignores Cmd+W and tab-switch shortcuts while the window is locked',
 			await app.close();
 			await exited;
 		}
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test('single-tab Cmd+W freezes target view before save and through background teardown, and unfreezes on conflict cancel', async () => {
+	const root = await realpath(await mkdtemp(join(tmpdir(), 'novel-tabs-single-freeze-e2e-')));
+	const bookA = join(root, '雾港');
+	const bookB = join(root, '旧稿');
+	const data = join(root, 'data');
+
+	await cp(resolve('examples'), bookA, { recursive: true });
+	await cp(resolve('examples'), bookB, { recursive: true });
+	await mkdir(data, { recursive: true });
+
+	const originalChap2 = await readFile(join(bookA, chapter2), 'utf8');
+	const server = await fakeServer((res) =>
+		stream(res, [openaiText('海风拍打着灯塔。'), openaiUsage({ prompt_tokens: 16, completion_tokens: 6 }), OPENAI_END]),
+	);
+
+	await writeFile(
+		join(data, 'windows.json'),
+		JSON.stringify({
+			open: [bookA, bookB],
+			active: bookA,
+			recent: [bookA, bookB],
+			books: {
+				[bookA]: { tabs: [{ path: chapter2, anchor: 0, head: 0 }], active: chapter2 },
+				[bookB]: { tabs: [{ path: chapter2, anchor: 0, head: 0 }], active: chapter2 },
+			},
+		}),
+	);
+	await writeFile(
+		join(data, 'settings.json'),
+		JSON.stringify({
+			enabled: true,
+			trigger: 'manual',
+			provider: 'openaiCompatible',
+			'openaiCompatible.model': 'test',
+			'openaiCompatible.baseUrl': server.baseUrl,
+			'snapshots.intervalMinutes': 0,
+		}),
+	);
+
+	let app: ElectronApplication | undefined;
+	let exited: Promise<void> | undefined;
+	try {
+		app = await electron.launch({
+			env: cleanEnv(),
+			args: [resolve('dist/main/index.js'), '--test-mode', `--user-data-dir=${data}`],
+		});
+		exited = new Promise((done) => app!.process().once('exit', () => done()));
+
+		const tabs = await tabBarPage(app);
+		await tabs.waitForLoadState('domcontentloaded');
+		const pageA = await pageForBook(app, '雾港');
+		const editorA = pageA.locator(`.cm-content[aria-label="${chapter2}"]`);
+		await expect(editorA).toContainText('林小满');
+
+		// 1. Pause A's save, press Cmd+W -> target view freezes immediately while TabBar stays unlocked; external conflict unfreezes A.
+		await editorA.click();
+		await pageA.keyboard.press('Meta+ArrowDown');
+		await pageA.keyboard.insertText('单签待存。');
+
+		await app.evaluate(
+			(_electron, targetChapter) => {
+				const fs = process.getBuiltinModule('node:fs/promises')!;
+				const origReadFile = fs.readFile.bind(fs);
+				const state = globalThis as typeof globalThis & {
+					savePaused?: boolean;
+					releaseSave?: () => void;
+					restoreReadFile?: () => void;
+				};
+				state.savePaused = false;
+				const gate = new Promise<void>((resolve) => {
+					state.releaseSave = resolve;
+				});
+				state.restoreReadFile = () => {
+					fs.readFile = origReadFile;
+				};
+				fs.readFile = (async (...args: Parameters<typeof origReadFile>) => {
+					if (!state.savePaused && String(args[0]) === targetChapter) {
+						state.savePaused = true;
+						await gate;
+					}
+					return origReadFile(...args);
+				}) as typeof fs.readFile;
+			},
+			join(bookA, chapter2),
+		);
+
+		await pageA.keyboard.press('Meta+w');
+		await expect.poll(() => app!.evaluate(() => (globalThis as { savePaused?: boolean }).savePaused)).toBe(true);
+
+		await expect(pageA.locator('.icloud-saving-backdrop')).toHaveText('正在保存…');
+		await expect(tabs.locator('.icloud-saving-backdrop')).toHaveCount(0);
+
+		await pageA.keyboard.type('BlockedDuringSave');
+		await pageA.keyboard.insertText('保存中不该进入');
+		expect(await editorA.innerText()).not.toContain('BlockedDuringSave');
+		expect(await editorA.innerText()).not.toContain('保存中不该进入');
+
+		// Trigger conflict before releasing save -> single-tab close cancels and unfreezes A cleanly.
+		await writeFile(join(bookA, chapter2), originalChap2 + '磁盘冲突。');
+		await app.evaluate(() => {
+			const state = globalThis as { releaseSave?: () => void; restoreReadFile?: () => void };
+			state.restoreReadFile?.();
+			state.releaseSave?.();
+		});
+
+		await expect(pageA.locator('.icloud-saving-backdrop')).toHaveCount(0);
+		await expect(pageA.getByRole('button', { name: '留我的', exact: true })).toBeVisible();
+		expect(await tabTitles(tabs)).toEqual(['雾港', '旧稿']);
+
+		// Resolve conflict so A is saved cleanly.
+		await pageA.getByRole('button', { name: '留我的', exact: true }).click();
+		await expect.poll(() => readFile(join(bookA, chapter2), 'utf8')).toBe(originalChap2 + '单签待存。');
+
+		// 2. Keep a background usage write paused so completion.drain(A) waits AFTER saveAll() succeeds:
+		// A must stay frozen after flush finishes until teardown completes, blocking trailing keystrokes.
+		await app.evaluate(() => {
+			const fs = process.getBuiltinModule('node:fs/promises')!;
+			const origRename = fs.rename.bind(fs);
+			const state = globalThis as typeof globalThis & {
+				usagePaused?: boolean;
+				releaseUsage?: () => void;
+				restoreRename?: () => void;
+			};
+			state.usagePaused = false;
+			const gate = new Promise<void>((resolve) => {
+				state.releaseUsage = resolve;
+			});
+			state.restoreRename = () => {
+				fs.rename = origRename;
+			};
+			fs.rename = (async (...args: Parameters<typeof origRename>) => {
+				if (!state.usagePaused && String(args[1]).endsWith('usage.json')) {
+					state.usagePaused = true;
+					await gate;
+				}
+				return origRename(...args);
+			}) as typeof fs.rename;
+		});
+
+		await editorA.click();
+		await pageA.keyboard.press('Meta+ArrowDown');
+		await pageA.keyboard.press('Alt+Backslash');
+		await expect.poll(() => app!.evaluate(() => (globalThis as { usagePaused?: boolean }).usagePaused)).toBe(true);
+		await pageA.keyboard.press('Escape');
+		await pageA.keyboard.insertText('最后一句。');
+
+		await pageA.keyboard.press('Meta+w');
+		// Chapter save completes while completion.drain(A) is still blocked on the paused usage write.
+		await expect.poll(() => readFile(join(bookA, chapter2), 'utf8')).toBe(originalChap2 + '单签待存。最后一句。');
+		expect(pageA.isClosed()).toBe(false);
+		await expect(pageA.locator('.icloud-saving-backdrop')).toHaveText('正在保存…');
+
+		// Typing after flush succeeded but before teardown finishes is blocked; no trailing text enters the dying editor.
+		await pageA.keyboard.type('TrailingLost');
+		await pageA.keyboard.insertText('收尾期尾字');
+		expect(await editorA.innerText()).not.toContain('TrailingLost');
+		expect(await editorA.innerText()).not.toContain('收尾期尾字');
+
+		// Release usage write -> teardown finishes and A closes with the exact flushed text on disk.
+		await app.evaluate(() => {
+			const state = globalThis as { releaseUsage?: () => void; restoreRename?: () => void };
+			state.restoreRename?.();
+			state.releaseUsage?.();
+		});
+		await expect.poll(() => tabTitles(tabs)).toEqual(['旧稿']);
+		await expect.poll(() => pageA.isClosed()).toBe(true);
+		expect(await readFile(join(bookA, chapter2), 'utf8')).toBe(originalChap2 + '单签待存。最后一句。');
+	} finally {
+		if (app) {
+			await app
+				.evaluate(() => {
+					const state = globalThis as {
+						releaseSave?: () => void;
+						restoreReadFile?: () => void;
+						releaseUsage?: () => void;
+						restoreRename?: () => void;
+					};
+					state.restoreReadFile?.();
+					state.releaseSave?.();
+					state.restoreRename?.();
+					state.releaseUsage?.();
+				})
+				.catch(() => {});
+			await app.close();
+			await exited;
+		}
+		await server.close();
 		await rm(root, { recursive: true, force: true });
 	}
 });

@@ -360,6 +360,7 @@ export const zh = {
 	savedToICloud: (path: string) => `已存到 iCloud。原来的文件夹还在：${path}，以后请打开 iCloud 里的这一份`,
 	saveToICloudExists: 'iCloud 里已有同名的书',
 	saveToICloudBusy: '助手正在处理这本书，请等它结束后再存到 iCloud',
+	bookOperationBusy: '另一项操作正在进行，请稍后再试',
 	saveToICloudAlready: '这本书已经在 iCloud 云盘里',
 	icloudUnavailable: '找不到 iCloud 云盘',
 	saveToICloudChanged: '复制期间书被改动了，没有存到 iCloud，请再试一次',
