@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 
 export function Overlay({ title, close, children, wide = false }: { title: string; close(): void; children: ReactNode; wide?: boolean }) {
 	const element = useRef<HTMLDivElement>(null);

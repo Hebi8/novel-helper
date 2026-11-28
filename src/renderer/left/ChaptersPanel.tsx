@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { ConflictCopy } from '../../core/conflict';
 import type { BookNode } from '../../core/library';
 import { stem } from '../../core/text';
-import { errorMessage } from '../errors';
+import { errorMessage } from '../../shared/errors';
 import { TreeMenu, type TreeMenuAction } from '../scaffold/TreeMenu';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 import { useWorkspace } from '../workspace';
 
 interface Props {

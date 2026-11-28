@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { countWords } from '../src/core/text';
 import { ICLOUD_BOOKS_FOLDER } from '../src/main/book/icloud';
-import { zh } from '../src/renderer/strings';
+import { zh } from '../src/shared/strings';
 import { settingGroups } from '../src/shared/settings';
 import { fakeServer, stream, openaiText, openaiUsage, OPENAI_END } from '../src/test/fakeServer';
 import { firstContentPage, waitForSettingsPage } from './helpers';

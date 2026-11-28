@@ -1,5 +1,5 @@
 import fs = require('node:fs/promises');
-import { describeBuoy } from '../renderer/strings';
+import { describeBuoy } from '../shared/strings';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';

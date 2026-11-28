@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { groupLore } from '../../core/loreGroups';
 import { useWorkspace } from '../workspace';
 import { LoreCard } from '../reference/LoreCard';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 export function LorePanel() {
 	const workspace = useWorkspace();
 	const [query, setQuery] = useState('');

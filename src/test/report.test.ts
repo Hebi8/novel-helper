@@ -4,7 +4,7 @@ import { buildContext } from '../core/context';
 import { Library } from '../core/library';
 import { renderReport, renderUsage, type RunRecord, type Translate } from '../core/report';
 import { assistantUsageKey, type Ledger, record as recordUsage, usageKey } from '../core/usage';
-import { translateReport } from '../renderer/strings';
+import { translateReport } from '../shared/strings';
 import { buildHttpRequest } from '../llm/client';
 import { PROVIDERS } from '../llm/providers';
 

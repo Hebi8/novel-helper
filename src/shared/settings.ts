@@ -1,5 +1,5 @@
 import { defaults, type LineHeightLevel, type Settings, type SettingKey } from './defaults';
-import { zh } from '../renderer/strings';
+import { zh } from './strings';
 
 export const LINE_HEIGHT_VALUES: Record<LineHeightLevel, number> = {
 	tight: 1.65,

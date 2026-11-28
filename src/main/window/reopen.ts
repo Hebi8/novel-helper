@@ -1,7 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import type { WindowStore } from './state';
 import type { OpenResult } from '../../shared/api';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 export async function resolveBookRoot(root: string): Promise<string> {
 	try {
 		return await realpath(root);

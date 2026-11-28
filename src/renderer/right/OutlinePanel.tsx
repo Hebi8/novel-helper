@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import type { BuoyAction, OutlineItem } from '../../shared/api';
 import { useWorkspace } from '../workspace';
-import { describeBuoy, zh } from '../strings';
-import { errorMessage } from '../errors';
+import { describeBuoy, zh } from '../../shared/strings';
+import { errorMessage } from '../../shared/errors';
 export function OutlinePanel() {
 	const workspace = useWorkspace();
 	const [selected, setSelected] = useState<string>();

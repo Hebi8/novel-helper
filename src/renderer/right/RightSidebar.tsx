@@ -1,7 +1,7 @@
 import { OutlinePanel } from './OutlinePanel';
 import { LorePanel } from './LorePanel';
 import { AssistantPanel } from './AssistantPanel';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 export function RightSidebar({ section, select, hidden }: { section: number; select(i: number): void; hidden: boolean }) {
 	return (
 		<aside className="sidebar right" style={{ display: hidden ? 'none' : undefined }}>

@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ipcMain, WebContentsView, type WebContents } from 'electron';
 import { join } from 'node:path';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 import { channels, type BookTabItem, type OpenResult, type TabBarState } from '../../shared/api';
 import type { BookSnapshots } from '../assistant/snapshots';
 import type { BookIndex } from '../book/indexer';

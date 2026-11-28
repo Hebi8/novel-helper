@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import type { Book, BuoyStatus, ReferenceData } from '../../shared/api';
-import { errorMessage } from '../errors';
+import { errorMessage } from '../../shared/errors';
 const empty: ReferenceData = { entries: [], nodes: [], outlines: [] };
 export function useReferences(
 	book: Book | undefined,

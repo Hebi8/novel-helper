@@ -1,7 +1,7 @@
 import { movedPath } from '../../shared/paths';
 import type { Rename } from '../../core/library';
-import { errorMessage } from '../errors';
-import { zh } from '../strings';
+import { errorMessage } from '../../shared/errors';
+import { zh } from '../../shared/strings';
 import { useRef, useState } from 'react';
 import type { DiskFile, SessionState, OpenOptions, ReportKind, WordsSnapshot } from '../../shared/api';
 import type { EditorHandle } from './Editor';

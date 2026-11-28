@@ -10,7 +10,7 @@ import { builtinTemplate, fillTemplate, planNewLore, templateNames } from '../..
 import { firstLeaf, waysFrom } from '../../core/outline';
 import { stem } from '../../core/text';
 import type { ReferenceData, QuickItem } from '../../shared/api';
-import { zh, translateReport } from '../../renderer/strings';
+import { zh, translateReport } from '../../shared/strings';
 export async function referenceData(index: BookIndex): Promise<ReferenceData> {
 	const graph = await index.outline();
 	return {

@@ -1,4 +1,4 @@
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 
 function renderSignature(ctx: CanvasRenderingContext2D, fontSpec: string): string {
 	ctx.clearRect(0, 0, 48, 40);

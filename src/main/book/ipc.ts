@@ -7,7 +7,7 @@ import { bookPath } from './paths';
 import { bookWords } from './words';
 import { ipcMain, dialog, shell } from 'electron';
 import { channels, type ConflictResolveInput } from '../../shared/api';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 import type { MainContext } from '../context';
 export function registerBook(ctx: MainContext): void {
 	const icloudWatchers = new Map<number, () => void>();

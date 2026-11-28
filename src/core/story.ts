@@ -1,6 +1,5 @@
-// Where the story is inside a workspace folder, and whether that place has
-// been set up: the story folder setting, the marker file "Initialize" leaves
-// there, and the story folders found by their markers.
+// Story folder markers and sub-book discovery: the marker file "Initialize"
+// leaves in a book folder, and the story folders found by their markers.
 
 import { comparePaths } from './naturalSort';
 
@@ -16,38 +15,14 @@ export function namesLanguageOf(name: string): NamesLanguage {
 }
 
 /**
- * The story folder setting as a `/`-separated path below the workspace
- * folder, '' for the folder itself. Undefined for a value that could lead
- * out of the workspace folder: an absolute path, `~`, or one with `..`.
- */
-export function normalizeStoryFolder(setting: string): string | undefined {
-	const path = setting.trim().replace(/\\/g, '/');
-	if (/^(\/|~|[A-Za-z]:)/.test(path)) {
-		return undefined;
-	}
-	const segments = path.split('/').filter((segment) => segment !== '' && segment !== '.');
-	return segments.includes('..') ? undefined : segments.join('/');
-}
-
-/**
  * Whether a path that is meant to be inside the story folder has a `..`
  * step, which could lead out of it. Folder and file names come from
- * settings as well as from the writer, so every path the extension is about
+ * settings as well as from the writer, so every path the app is about
  * to create or rename goes through this. By the text of the path: links
  * are not followed.
  */
 export function leadsOut(path: string): boolean {
 	return path.split(/[\\/]/).includes('..');
-}
-
-/** `path` relative to `folder` (both absolute, `/`-separated): '' for the folder itself, undefined outside it. */
-export function relativeInside(folder: string, path: string): string | undefined {
-	const base = folder.replace(/\/+$/, '');
-	const target = path.replace(/\/+$/, '');
-	if (target === base) {
-		return '';
-	}
-	return target.startsWith(`${base}/`) ? target.slice(base.length + 1) : undefined;
 }
 
 /**
@@ -193,45 +168,11 @@ export function setMarkerTitle(raw: string, title: string): string | undefined {
 	return `${raw.slice(0, last.valueEnd)},${sep}"title"${colon}${encoded}${raw.slice(last.valueEnd)}`;
 }
 
-/**
- * - `invalid`: the setting is not a path inside the workspace folder.
- * - `missing`: there is no such folder.
- * - `empty`: the folder has no marker and nothing of a novel in it.
- * - `unmarked`: no marker, but chapters, outlines or lore are there (set up
- *   by an earlier version, or by hand). It works like `ready`.
- * - `ready`: the marker is there.
- */
-export type StoryState = 'invalid' | 'missing' | 'empty' | 'unmarked' | 'ready';
-
-export function storyState(facts: { valid: boolean; exists: boolean; marked: boolean; hasFiles: boolean }): StoryState {
-	if (!facts.valid) {
-		return 'invalid';
-	}
-	if (!facts.exists) {
-		return 'missing';
-	}
-	if (facts.marked) {
-		return 'ready';
-	}
-	return facts.hasFiles ? 'unmarked' : 'empty';
-}
-
-/** Whether the story folder can be written in as it is. */
-export function isUsable(state: StoryState): boolean {
-	return state === 'ready' || state === 'unmarked';
-}
-
-/** How many folders below the workspace folder a story folder is looked for. */
+/** How many folders below a chosen folder a story folder is looked for. */
 export const SCAN_DEPTH = 4;
 /** Folders that are not looked into: dependencies, build output, anything hidden. */
 const SKIPPED = /^(node_modules|out|dist|build|target|vendor)$|^\./;
-/**
- * What to search for and what to leave out, so that the depth limit and the
- * big folders are part of the search itself: one glob per depth, and the
- * folders that are never looked into. Hidden folders cannot be excluded
- * here (the marker is in one); `storiesFromMarkers` drops those.
- */
-export const MARKER_GLOBS: readonly string[] = Array.from({ length: SCAN_DEPTH + 1 }, (_, depth) => '*/'.repeat(depth) + MARKER_FILE);
+/** Big folders left out when scanning for marked books below a folder. */
 export const SCAN_EXCLUDE = '**/{node_modules,.git,out,dist,build,target,vendor}/**';
 
 /**

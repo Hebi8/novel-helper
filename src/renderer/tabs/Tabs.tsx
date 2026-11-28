@@ -1,6 +1,6 @@
 import { reportKind } from '../editor/useDocuments';
 import type { TabState } from '../../shared/api';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 export function Tabs({
 	tabs,
 	active,

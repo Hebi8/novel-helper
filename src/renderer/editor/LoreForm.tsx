@@ -10,7 +10,7 @@ import {
 	type KeyboardEvent,
 } from 'react';
 import { appendLoreListItems, hasLoreListSeparator, type LoreFormData } from '../../core/loreForm';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 
 interface Props {
 	title: string;

@@ -5,7 +5,7 @@ import type { UsageStatus, WordsSnapshot } from '../../shared/api';
 import type { DocumentModel } from '../editor/document';
 import type { CursorInfo } from '../editor/useDocuments';
 import { useDocument } from '../editor/useDocument';
-import { describeBuoy, zh } from '../strings';
+import { describeBuoy, zh } from '../../shared/strings';
 import { useWorkspace } from '../workspace';
 
 function isChapterNode(node: BookNode, path: string): boolean {

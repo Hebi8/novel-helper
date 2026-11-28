@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path';
 import { lstat, mkdir, writeFile } from 'node:fs/promises';
 import { bookPath } from '../book/paths';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 export async function info(path: string) {
 	try {
 		return await lstat(path);

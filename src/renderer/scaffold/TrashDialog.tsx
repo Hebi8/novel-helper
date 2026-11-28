@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { TrashPreview } from '../../shared/structure';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 
 export function TrashDialog({ preview, close, submit }: { preview: TrashPreview; close(): void; submit(): void }) {
 	const cancelRef = useRef<HTMLButtonElement>(null);

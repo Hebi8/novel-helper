@@ -3,8 +3,8 @@ import type { NamesLanguage } from '../../core/story';
 import type { ScaffoldItem } from '../../core/scaffold';
 import type { OpenResult } from '../../shared/api';
 import { Popover } from './Popover';
-import { errorMessage } from '../errors';
-import { zh } from '../strings';
+import { errorMessage } from '../../shared/errors';
+import { zh } from '../../shared/strings';
 export function Initialize({ root, close, opened }: { root: string; close(): void; opened(result: OpenResult): void }) {
 	const [language, setLanguage] = useState<NamesLanguage>('zh');
 	const [items, setItems] = useState<ScaffoldItem[]>([]);

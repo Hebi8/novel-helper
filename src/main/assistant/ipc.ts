@@ -1,4 +1,4 @@
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 import { app, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';

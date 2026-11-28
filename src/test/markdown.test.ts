@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { parseInline, parseMarkdown } from '../core/markdown';
 import { renderUsage } from '../core/report';
 import { Markdown } from '../renderer/assistant/Markdown';
-import { translateReport } from '../renderer/strings';
+import { translateReport } from '../shared/strings';
 
 describe('inline text', () => {
 	test('code, strong, emphasis and strike-through, also right next to Chinese', () => {

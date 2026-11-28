@@ -1,7 +1,7 @@
 import { Buoys } from '../buoys/service';
 import { positionSource } from '../../core/buoy';
 import { renderReport, renderUsage, type RunRecord } from '../../core/report';
-import { translateReport } from '../../renderer/strings';
+import { translateReport } from '../../shared/strings';
 import type { ReportKind } from '../../shared/api';
 import { buildContext } from '../../core/context';
 import { buildHttpRequest, complete } from '../../llm/client';

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { StructureAction, StructureInput as Input } from '../../shared/structure';
 import { Popover } from './Popover';
-import { zh } from '../strings';
-import { errorMessage } from '../errors';
+import { zh } from '../../shared/strings';
+import { errorMessage } from '../../shared/errors';
 export function StructureInput({
 	action,
 	path,

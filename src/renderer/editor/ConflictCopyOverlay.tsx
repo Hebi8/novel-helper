@@ -2,8 +2,8 @@ import { useState } from 'react';
 import type { ConflictDiff, ConflictResolution } from '../../shared/api';
 import { DiffOverlay } from '../assistant/DiffOverlay';
 import { Overlay } from '../assistant/Overlay';
-import { errorMessage } from '../errors';
-import { zh } from '../strings';
+import { errorMessage } from '../../shared/errors';
+import { zh } from '../../shared/strings';
 
 export function ConflictCopyOverlay({
 	diff,

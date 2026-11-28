@@ -10,7 +10,7 @@ import type { BookIndex } from '../book/indexer';
 import { atomicWrite, readOptional } from '../book/files';
 import { info, safePath } from './disk';
 import { findNode } from './structure';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 import type { RenameResult } from '../../shared/structure';
 export async function jsonFiles(root: string, path: string, inICloud: boolean): Promise<string[]> {
 	if (!(await info(join(root, path)))) {

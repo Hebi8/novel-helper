@@ -41,7 +41,7 @@ import type { SettingsStore } from '../settings/store';
 import type { BookIndex } from '../book/indexer';
 import { atomicWrite, readAuxiliaryOptional } from '../book/files';
 import { bookPath } from '../book/paths';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 const bodyLength = (text: string) => text.length - frontmatterLength(text);
 export interface ChapterPosition {
 	chapter: string;

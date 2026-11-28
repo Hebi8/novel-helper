@@ -1,6 +1,6 @@
 import { useDocument } from './useDocument';
 import type { DocumentModel } from './document';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 import { showConflictDiff } from '../assistant/events';
 export function ConflictBar({ document, reload }: { document?: DocumentModel; reload(): void }) {
 	useDocument(document);

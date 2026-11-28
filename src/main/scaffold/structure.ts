@@ -8,7 +8,7 @@ import type { BookIndex } from '../book/indexer';
 import { bookFolder, bookNames } from '../book/names';
 import type { StructureAction, StructureInput } from '../../shared/structure';
 import { createFile, safePath } from './disk';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 export function findNode(tree: BookNode, path: string): BookNode | undefined {
 	return tree.path === path ? tree : tree.children.map((child) => findNode(child, path)).find(Boolean);
 }

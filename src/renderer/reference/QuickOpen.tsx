@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { QuickItem } from '../../shared/api';
 import { rankQuick } from './quick';
 import { useWorkspace } from '../workspace';
-import { zh } from '../strings';
-import { errorMessage } from '../errors';
+import { zh } from '../../shared/strings';
+import { errorMessage } from '../../shared/errors';
 export function QuickOpen({ close }: { close(): void }) {
 	const workspace = useWorkspace();
 	const [items, setItems] = useState<QuickItem[]>([]);

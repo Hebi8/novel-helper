@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { ReportKind } from '../../shared/api';
 import { Markdown } from '../assistant/Markdown';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 import type { DocumentModel } from './document';
 import { useDocument } from './useDocument';
 

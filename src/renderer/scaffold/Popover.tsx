@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 export function Popover({
 	title,
 	children,

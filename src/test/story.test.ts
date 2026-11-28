@@ -1,40 +1,15 @@
 import * as assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-	isUsable,
 	leadsOut,
 	MARKER_FILE,
-	MARKER_GLOBS,
 	namesLanguageOf,
-	normalizeStoryFolder,
 	parseMarker,
-	relativeInside,
 	SCAN_EXCLUDE,
 	serializeMarker,
 	setMarkerTitle,
 	storiesFromMarkers,
-	storyState,
 } from '../core/story';
-
-describe('normalizeStoryFolder', () => {
-	test('a path below the workspace folder, however it is written', () => {
-		assert.equal(normalizeStoryFolder(''), '');
-		assert.equal(normalizeStoryFolder('  '), '');
-		assert.equal(normalizeStoryFolder('.'), '');
-		assert.equal(normalizeStoryFolder('./'), '');
-		assert.equal(normalizeStoryFolder('书/雾港'), '书/雾港');
-		assert.equal(normalizeStoryFolder(' ./书//雾港/ '), '书/雾港');
-		assert.equal(normalizeStoryFolder('books\\fog harbor\\'), 'books/fog harbor');
-		assert.equal(normalizeStoryFolder('a/./b'), 'a/b');
-		assert.equal(normalizeStoryFolder('..书/第1.5稿'), '..书/第1.5稿', 'dots inside a name are a name');
-	});
-
-	test('nothing that could lead out of the workspace folder', () => {
-		for (const setting of ['..', '../x', 'a/../../x', 'a/..', '书/../..', '/', '/home/x', '\\\\server\\share', 'C:\\novel', 'c:/novel', '~', '~/novel', 'a\\..\\b']) {
-			assert.equal(normalizeStoryFolder(setting), undefined, setting);
-		}
-	});
-});
 
 describe('leadsOut', () => {
 	test('a step up anywhere in the path', () => {
@@ -44,16 +19,6 @@ describe('leadsOut', () => {
 		for (const path of ['', '正文/第1章.md', '正文/第1章…….md', '..书/第1.5稿.md', '~草稿/a.md', '.novel-helper/project.json']) {
 			assert.equal(leadsOut(path), false, path);
 		}
-	});
-});
-
-describe('relativeInside', () => {
-	test('the folder itself, a folder inside it, anything else', () => {
-		assert.equal(relativeInside('/home/me/写作', '/home/me/写作'), '');
-		assert.equal(relativeInside('/home/me/写作/', '/home/me/写作/书/雾港/'), '书/雾港');
-		assert.equal(relativeInside('/home/me/写作', '/home/me/写作2/书'), undefined);
-		assert.equal(relativeInside('/home/me/写作', '/home/me'), undefined);
-		assert.equal(relativeInside('/home/me/写作', '/tmp/x'), undefined);
 	});
 });
 
@@ -124,24 +89,6 @@ describe('marker file', () => {
 	});
 });
 
-describe('storyState', () => {
-	const facts = { valid: true, exists: true, marked: false, hasFiles: false };
-
-	test('from what is known about the folder', () => {
-		assert.equal(storyState({ ...facts, valid: false, exists: false }), 'invalid');
-		assert.equal(storyState({ ...facts, valid: false, marked: true, hasFiles: true }), 'invalid');
-		assert.equal(storyState({ ...facts, exists: false }), 'missing');
-		assert.equal(storyState(facts), 'empty');
-		assert.equal(storyState({ ...facts, hasFiles: true }), 'unmarked');
-		assert.equal(storyState({ ...facts, marked: true }), 'ready', 'initialized, nothing written yet');
-		assert.equal(storyState({ ...facts, marked: true, hasFiles: true }), 'ready');
-	});
-
-	test('a folder set up by hand or by an earlier version works without a marker', () => {
-		assert.deepEqual((['invalid', 'missing', 'empty', 'unmarked', 'ready'] as const).map(isUsable), [false, false, false, true, true]);
-	});
-});
-
 describe('storiesFromMarkers', () => {
 	test('the folders the markers are in, in natural order, without the current one', () => {
 		const markers = [`书/第10部/${MARKER_FILE}`, `书/第2部/${MARKER_FILE}`, MARKER_FILE, `草稿/${MARKER_FILE}`];
@@ -170,10 +117,8 @@ describe('storiesFromMarkers', () => {
 	});
 });
 
-describe('what the search for markers asks for', () => {
-	test('one glob per depth down to the limit, and the big folders left out by the search itself', () => {
-		assert.deepEqual(MARKER_GLOBS, [MARKER_FILE, `*/${MARKER_FILE}`, `*/*/${MARKER_FILE}`, `*/*/*/${MARKER_FILE}`, `*/*/*/*/${MARKER_FILE}`]);
-		assert.ok(MARKER_GLOBS.every((glob) => !glob.includes('**')));
+describe('what the search for markers excludes', () => {
+	test('big dependency and build folders are excluded by the search itself', () => {
 		for (const folder of ['node_modules', '.git', 'build', 'dist', 'out', 'target', 'vendor']) {
 			assert.ok(SCAN_EXCLUDE.includes(folder), folder);
 		}

@@ -1,4 +1,4 @@
-import { errorMessage } from '../renderer/errors';
+import { errorMessage } from '../shared/errors';
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import type { AppAPI, SaveResult } from '../shared/api';

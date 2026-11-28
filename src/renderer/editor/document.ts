@@ -1,5 +1,5 @@
 import { countWords } from '../../core/text';
-import { errorMessage } from '../errors';
+import { errorMessage } from '../../shared/errors';
 import type { AppAPI, DiskFile } from '../../shared/api';
 /** One open document owns its save queue, including writes completed after switching tabs. */
 export class DocumentModel {

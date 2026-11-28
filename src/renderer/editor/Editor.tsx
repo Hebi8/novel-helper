@@ -18,7 +18,7 @@ import type { Settings, TabState } from '../../shared/api';
 import { LINE_HEIGHT_VALUES } from '../../shared/settings';
 import type { DocumentModel } from './document';
 import { createProse, wordCountsAt, type EditorWordCounts } from './prose';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 
 const formEdit = Annotation.define<boolean>();
 const revealHidden = Annotation.define<boolean>();

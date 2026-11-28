@@ -3,7 +3,7 @@ import { MergeView } from '@codemirror/merge';
 import { EditorState } from '@codemirror/state';
 import { EditorView, lineNumbers } from '@codemirror/view';
 import { markdown } from '@codemirror/lang-markdown';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 import { Overlay } from './Overlay';
 import type { DiffView } from './events';
 

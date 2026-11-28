@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { TreeMenu } from '../scaffold/TreeMenu';
-import { errorMessage } from '../errors';
+import { errorMessage } from '../../shared/errors';
 import { useWorkspace } from '../workspace';
 import type { ConflictCopy } from '../../core/conflict';
 import { comparePaths } from '../../core/naturalSort';
 import { stem } from '../../core/text';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 export function OutlinePanel() {
 	const workspace = useWorkspace();
 	const [menu, setMenu] = useState<{ path: string; x: number; y: number }>();

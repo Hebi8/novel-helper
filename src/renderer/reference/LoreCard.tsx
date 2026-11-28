@@ -1,7 +1,7 @@
 import type { LoreEntry } from '../../core/library';
 import { groupOf } from '../../core/loreGroups';
 import { headChars } from '../../core/text';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 export function LoreCard({ entry, full = false, open }: { entry: LoreEntry; full?: boolean; open(): void }) {
 	const cut = headChars(entry.summary ?? entry.body, 300);
 	return (

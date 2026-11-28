@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs';
 import type { SnapshotRecord } from '../../core/snapshot';
-import { errorMessage } from '../../renderer/errors';
-import { zh } from '../../renderer/strings';
+import { errorMessage } from '../../shared/errors';
+import { zh } from '../../shared/strings';
 import type { Settings } from '../../shared/defaults';
 import { SnapshotStore, type SnapshotSeed } from '../../storage/snapshotStore';
 

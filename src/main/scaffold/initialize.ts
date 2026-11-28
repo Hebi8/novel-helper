@@ -7,7 +7,7 @@ import type { Settings } from '../../shared/defaults';
 import { BookIndex, findStories } from '../book/indexer';
 import { bookNames } from '../book/names';
 import { createFile, info, safePath } from './disk';
-import { zh, translateReport } from '../../renderer/strings';
+import { zh, translateReport } from '../../shared/strings';
 export async function initialization(root: string, language: NamesLanguage, settings: Settings) {
 	const names = storyNames(
 		{

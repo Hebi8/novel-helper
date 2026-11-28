@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { errorMessage } from '../errors';
+import { errorMessage } from '../../shared/errors';
 import type { ListedBook, OpenResult } from '../../shared/api';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 export function Welcome({
 	ready = false,
 	recent,

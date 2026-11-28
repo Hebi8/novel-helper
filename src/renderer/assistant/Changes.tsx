@@ -1,5 +1,5 @@
 import { changeKind, type Change } from '../../core/snapshot';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 
 export function Changes({ changes, record, diff }: { changes: Change[]; record?: number; diff(record: number, path: string): void }) {
 	return (

@@ -199,6 +199,22 @@ export interface AppAPI {
 		openBook(root?: string): Promise<void>;
 		onChanged(listener: (state: TabBarState) => void): () => void;
 	};
+	reference: {
+		get(): Promise<ReferenceData>;
+		set(path: string, field: 'always' | 'aliases' | 'type', value: import('../core/frontmatter').FieldValue): Promise<void>;
+		create(name: string, type: string): Promise<string>;
+		companion(path: string, kind: 'outline' | 'summary'): Promise<string>;
+		quick(): Promise<QuickItem[]>;
+	};
+	buoys: {
+		get(chapter: string, text?: string): Promise<BuoyStatus>;
+		act(chapter: string, action: BuoyAction, node?: string): Promise<void>;
+		onChanged(listener: (root: string) => void): () => void;
+	};
+	reports: {
+		get(kind: ReportKind): Promise<string>;
+		onChanged(listener: () => void): () => void;
+	};
 }
 export const channels = {
 	tabsState: 'tabs:state',
@@ -313,22 +329,4 @@ export interface OpenOptions {
 	offset?: number;
 	line?: number;
 	beside?: boolean;
-}
-export interface AppAPI {
-	reference: {
-		get(): Promise<ReferenceData>;
-		set(path: string, field: 'always' | 'aliases' | 'type', value: import('../core/frontmatter').FieldValue): Promise<void>;
-		create(name: string, type: string): Promise<string>;
-		companion(path: string, kind: 'outline' | 'summary'): Promise<string>;
-		quick(): Promise<QuickItem[]>;
-	};
-	buoys: {
-		get(chapter: string, text?: string): Promise<BuoyStatus>;
-		act(chapter: string, action: BuoyAction, node?: string): Promise<void>;
-		onChanged(listener: (root: string) => void): () => void;
-	};
-	reports: {
-		get(kind: ReportKind): Promise<string>;
-		onChanged(listener: () => void): () => void;
-	};
 }

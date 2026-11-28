@@ -1,5 +1,5 @@
 import { Fragment } from 'react';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 export interface TreeMenuAction {
 	label: string;
 	run(): void;

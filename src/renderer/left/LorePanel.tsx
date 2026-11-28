@@ -5,8 +5,8 @@ import { groupLore, groupOf, parseAliases, planNewLore } from '../../core/loreGr
 import { stem } from '../../core/text';
 import { TreeMenu } from '../scaffold/TreeMenu';
 import { useWorkspace } from '../workspace';
-import { zh } from '../strings';
-import { errorMessage } from '../errors';
+import { zh } from '../../shared/strings';
+import { errorMessage } from '../../shared/errors';
 
 type FieldEdit = { kind: 'aliases' | 'type'; entry: LoreEntry };
 

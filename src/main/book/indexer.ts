@@ -18,7 +18,7 @@ import {
 	type Marker,
 	storiesFromMarkers,
 } from '../../core/story';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 import { countWords } from '../../core/text';
 import { defaults, type Settings } from '../../shared/defaults';
 import type { Book, DiskFile, ListedBook, SaveResult } from '../../shared/api';

@@ -1,5 +1,5 @@
 import { useWorkspace } from '../workspace';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 export function SplitButton() {
 	const workspace = useWorkspace();
 	return (

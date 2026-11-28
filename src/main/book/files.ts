@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { conflictCandidate, isUnderICloudRoot } from '../../core/conflict';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 export type LineEnding = '\n' | '\r\n' | '\r';
 export class FileFormatError extends Error {}
 const DEFAULT_ICLOUD_ROOT = join(homedir(), 'Library', 'Mobile Documents');

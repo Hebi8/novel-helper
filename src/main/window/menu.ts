@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, Menu, shell, type MenuItemConstructorOptions } from 'electron';
 import { channels, type MenuCommand } from '../../shared/api';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 import type { MainContext } from '../context';
 export function installMenu(ctx: MainContext): void {
 	const saving = ctx.isMainWindowLocked() || ctx.isFocusedBookSavingToICloud() || ctx.isFocusedBookTrashing();

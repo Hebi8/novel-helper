@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { SplitButton, FindButton } from '../reference/ReferenceTools';
 import { TreeMenu } from '../scaffold/TreeMenu';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 import { assistantEvents } from '../assistant/events';
 export function TopBar({
 	name,

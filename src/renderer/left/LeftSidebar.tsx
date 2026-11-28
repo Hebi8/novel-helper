@@ -2,7 +2,7 @@ import type { Book } from '../../shared/api';
 import { ChaptersPanel } from './ChaptersPanel';
 import { OutlinePanel } from './OutlinePanel';
 import { LorePanel } from './LorePanel';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 export function LeftSidebar({
 	book,
 	renameBookRequest,

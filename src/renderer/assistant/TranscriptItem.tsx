@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import type { Item } from '../../core/transcript';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 import { Markdown } from './Markdown';
 import { Changes } from './Changes';
 

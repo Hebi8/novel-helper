@@ -18,7 +18,7 @@ import { type BookIndex } from './book/indexer';
 import { registerFeatures } from './register';
 import { installMenu } from './window/menu';
 import { resolveUserDataPath, USER_DATA_DIR_NAME } from './window/paths';
-import { zh } from '../renderer/strings';
+import { zh } from '../shared/strings';
 import { channels, type OpenResult } from '../shared/api';
 import type { MainContext } from './context';
 const testing = process.argv.includes('--test-mode');

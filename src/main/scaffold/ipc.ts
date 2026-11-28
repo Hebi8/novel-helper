@@ -2,7 +2,7 @@ import { channels } from '../../shared/api';
 import { ipcMain, shell } from 'electron';
 import type { MainContext } from '../context';
 import type { NamesLanguage } from '../../core/story';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 import type { StructureAction, StructureInput, TrashPreview, TrashTarget } from '../../shared/structure';
 import { initialization, initialize } from './initialize';
 import { structureSuggestion, createStructure } from './structure';

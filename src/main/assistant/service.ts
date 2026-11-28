@@ -15,7 +15,7 @@ import type { UsageStore } from '../../storage/usageStore';
 import type { Settings } from '../../shared/defaults';
 import type { AssistantDiff, AssistantEvent, AssistantOption, AssistantOptionCategory, AssistantState } from '../../shared/assistant';
 import type { StoredAgentOptions } from '../settings/store';
-import { assistantMessages as m } from '../../renderer/strings';
+import { assistantMessages as m } from '../../shared/strings';
 import { atomicWrite, readOptional } from '../book/files';
 import { bookPath } from '../book/paths';
 import { prepareAgentEnvironment } from './environment';

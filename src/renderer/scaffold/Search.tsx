@@ -2,8 +2,8 @@ import { searchExcerpt } from '../../shared/search';
 import { useEffect, useRef, useState } from 'react';
 import type { SearchResult, SearchMatch } from '../../shared/search';
 import { useWorkspace } from '../workspace';
-import { zh } from '../strings';
-import { errorMessage } from '../errors';
+import { zh } from '../../shared/strings';
+import { errorMessage } from '../../shared/errors';
 export function Search({ close }: { close(): void }) {
 	const workspace = useWorkspace();
 	const list = useRef<HTMLDivElement>(null);

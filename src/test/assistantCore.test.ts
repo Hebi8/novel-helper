@@ -27,9 +27,10 @@ describe('the brief on the workspace', () => {
 			'`设定/`、`人物/`、`资料/`：设定条目',
 			'`always: true`',
 			'`aliases`',
-			'包括正文，也包括 `.novel-helper/` 里快照以外的文件，不用逐个问',
+			'hebi8L',
+			'包括正文，也包括 `.novel-helper/` 里旧快照以外的文件，不用逐个问',
 			'默认不放行',
-			'`.novel-helper/snapshots/` 是快照，不要动',
+			'如果书里还留着旧的 `.novel-helper/snapshots/`，不要动它（应用自己的快照由应用单独管理，不放在书目录里）',
 			'## 大纲图和浮标',
 			'`正文/第一卷/第3章.md` → `.novel-helper/buoys/正文/第一卷/第3章.md.json`',
 			'不要写 `at`、`before`、`chars`、`time`',
@@ -39,7 +40,7 @@ describe('the brief on the workspace', () => {
 		]) {
 			assert.ok(brief.includes(part), part);
 		}
-		assert.doesNotMatch(brief, /chapters|outlines\//);
+		assert.doesNotMatch(brief, /chapters|outlines\/|VS Code|Novel Helper|\.vscode|扩展/);
 	});
 
 	test('other names: the brief follows them, also the book outline\'s', () => {
@@ -87,9 +88,10 @@ describe('the brief on the workspace', () => {
 			'`manuscript/Volume 1/Chapter 3.md` → `outlines/Volume 1/Chapter 3.md`',
 			'the outline of the whole book is `outlines/book.md`',
 			'- `lore/`: lore entries',
-			'chapters included, and what is in `.novel-helper/` apart from the snapshots, without asking for each one',
+			'hebi8L',
+			'chapters included, and what is in `.novel-helper/` apart from legacy snapshots, without asking for each one',
 			'not allowed by default',
-			'`.novel-helper/snapshots/` are the snapshots: leave them alone',
+			'If a legacy `.novel-helper/snapshots/` folder is present, leave it alone (the app manages its own snapshots in its application data directory)',
 			'## The outline graph and the buoys',
 			'`manuscript/Volume 1/Chapter 3.md` → `.novel-helper/buoys/manuscript/Volume 1/Chapter 3.md.json`',
 			'Do not write `at`, `before`, `chars` or `time`',
@@ -97,7 +99,7 @@ describe('the brief on the workspace', () => {
 		]) {
 			assert.ok(brief.includes(part), part);
 		}
-		assert.doesNotMatch(brief, /[一-鿿]/);
+		assert.doesNotMatch(brief, /[一-鿿]|VS Code|Novel Helper|\.vscode|extension/);
 	});
 });
 

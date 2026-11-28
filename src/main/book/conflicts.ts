@@ -1,7 +1,7 @@
 import type { BookSnapshots } from '../assistant/snapshots';
 import { safePath } from '../scaffold/disk';
 import type { ConflictDiff, ConflictResolveInput, ConflictResolveResult } from '../../shared/api';
-import { zh } from '../../renderer/strings';
+import { zh } from '../../shared/strings';
 import { atomicWrite, readVersionedDocument } from './files';
 import type { BookIndex } from './indexer';
 import { bookPath } from './paths';

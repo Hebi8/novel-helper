@@ -6,7 +6,7 @@ import { Search } from './scaffold/Search';
 import type { StructureAction, TrashPreview, TrashTarget } from '../shared/structure';
 import { QuickOpen } from './reference/QuickOpen';
 import { useReferences } from './reference/useReferences';
-import { errorMessage } from './errors';
+import { errorMessage } from '../shared/errors';
 import { useEffect, useRef, useState } from 'react';
 import type { Bootstrap, Book, ConflictDiff, OpenResult } from '../shared/api';
 import { defaults } from '../shared/defaults';
@@ -24,7 +24,7 @@ import { Welcome } from './shell/Welcome';
 import { commands } from './shell/commands';
 import { handleBookTabShortcut } from './shell/tabShortcuts';
 import { applyTheme } from './theme';
-import { zh } from './strings';
+import { zh } from '../shared/strings';
 import { WorkspaceContext } from './workspace';
 export function App() {
 	const [initial, setInitial] = useState<Bootstrap>();

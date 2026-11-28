@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { PlusMenuData, TabBarState } from '../../shared/api';
-import { zh } from '../strings';
+import { zh } from '../../shared/strings';
 import { applyTheme } from '../theme';
 import { BlockingOverlay } from './BlockingOverlay';
 import { handleBookTabShortcut } from './tabShortcuts';
