@@ -1,7 +1,6 @@
 import { bookFolder } from '../book/names';
 import { join } from 'node:path';
 import type { BookIndex } from '../book/indexer';
-import { scanFiles } from '../book/indexer';
 import { bookPath } from '../book/paths';
 import { documentText, readOptional } from '../book/files';
 import type { BookNode } from '../../core/library';
@@ -71,12 +70,14 @@ export async function createLore(index: BookIndex, name: string, type: string): 
 			break;
 		}
 	}
-	await index.mutate(path, (raw) => {
-		if (raw !== undefined) {
+	try {
+		await index.create(path, content);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
 			throw new Error(zh.fileExists);
 		}
-		return content;
-	});
+		throw error;
+	}
 	return path;
 }
 export async function openCompanion(index: BookIndex, nodePath: string, kind: 'outline' | 'summary'): Promise<string> {
@@ -85,7 +86,7 @@ export async function openCompanion(index: BookIndex, nodePath: string, kind: 'o
 	const node = find(index.book.tree)!;
 	const root = bookFolder(index, kind);
 	const path = bookPath(node[kind] ?? [root, ...node.dirs, `${node.name}.md`].join('/'));
-	await index.mutate(path, (raw) => (raw === undefined ? '' : undefined));
+	await index.create(path, '', { ignoreExisting: true });
 	return path;
 }
 export async function quickItems(index: BookIndex): Promise<QuickItem[]> {
@@ -104,7 +105,7 @@ export async function quickItems(index: BookIndex): Promise<QuickItem[]> {
 		.filter((node) => node.file)
 		.map((node) => ({ id: `outline:${node.id}`, path: node.file!, title: node.title, aliases: [], kind: 'outline', line: node.line }));
 	const known = new Set([...chapters, ...lore, ...outline].map((item) => item.path));
-	const others: QuickItem[] = (await scanFiles(index.root, ''))
+	const others: QuickItem[] = (await index.proseFiles())
 		.filter((path) => !known.has(path))
 		.map((path) => ({ id: `file:${path}`, path, title: stem(path), aliases: [], kind: 'file' }));
 	return [...chapters, ...lore, ...outline, ...others];

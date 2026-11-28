@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { scanFiles } from '../book/indexer';
+import type { BookIndex } from '../book/indexer';
 import { readDocument } from '../book/files';
 import { comparePaths } from '../../core/naturalSort';
 import type { SearchResult } from '../../shared/search';
@@ -47,16 +47,16 @@ export function searchTexts(files: { path: string; text: string }[], query: stri
 	}
 	return result;
 }
-export async function searchBook(root: string, query: string): Promise<SearchResult> {
+export async function searchBook(index: BookIndex, query: string): Promise<SearchResult> {
 	if (!query) {
 		return { total: 0, groups: [], skipped: [] };
 	}
-	const paths = (await scanFiles(root, '')).sort(comparePaths);
+	const paths = (await index.proseFiles()).sort(comparePaths);
 	const files = [],
 		skipped: SearchResult['skipped'] = [];
 	for (const path of paths) {
 		try {
-			const document = await readDocument(join(root, path));
+			const document = await readDocument(join(index.root, path));
 			if (document) {
 				files.push({ path, text: document.text });
 			}

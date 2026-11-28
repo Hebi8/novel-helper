@@ -7,9 +7,9 @@ import {
 	buoyPath,
 	choices,
 	choose,
-	hasOpenMarks,
 	initialPosition,
 	inNode,
+	inspectBuoyFile,
 	JUDGE_LEAD_CHARS,
 	JUDGE_TEXT_CHARS,
 	judgePrompt,
@@ -43,14 +43,17 @@ import { atomicWrite, readAuxiliaryOptional } from '../book/files';
 import { bookPath } from '../book/paths';
 import { zh } from '../../shared/strings';
 const bodyLength = (text: string) => text.length - frontmatterLength(text);
+export type BuoyFileStatus = 'missing' | 'ok' | 'corrupt';
 export interface ChapterPosition {
 	chapter: string;
 	graph: OutlineGraph;
 	file?: BuoyFile;
+	buoyStatus?: BuoyFileStatus;
 	position?: Position;
 	lost: boolean;
 	unreadable: string[];
 }
+type LoadedBuoy = { status: 'missing' } | { status: 'ok'; file: BuoyFile } | { status: 'corrupt'; file?: BuoyFile };
 export class Buoys {
 	private last: Promise<unknown> = Promise.resolve();
 	private running = new Map<string, Promise<unknown>>();
@@ -80,27 +83,42 @@ export class Buoys {
 			await atomicWrite(full, serializeBuoyFile({ ...file, chapter }));
 		});
 	}
-	private async load(chapter: string, currentText?: string): Promise<BuoyFile | undefined> {
+	private async load(chapter: string, currentText?: string): Promise<LoadedBuoy> {
 		const raw = await readAuxiliaryOptional(this.index.root, buoyPath(bookPath(chapter)), this.index.inICloud);
 		if (raw === undefined) {
-			return undefined;
+			return { status: 'missing' };
 		}
-		if (!hasOpenMarks(raw)) {
-			return parseBuoyFile(raw);
+		const inspection = inspectBuoyFile(raw);
+		if (inspection.status === 'invalid') {
+			return { status: 'corrupt' };
 		}
-		const text = currentText ?? (await this.index.read(chapter)).text;
+		if (!inspection.complete) {
+			if (!inspection.hasOpen) {
+				return { status: 'corrupt', file: parseBuoyFile(raw) };
+			}
+			const text = currentText ?? (await this.index.readText(chapter));
+			return {
+				status: 'corrupt',
+				file: parseBuoyFile(raw, (state) => markAt(text, bodyLength(text), state, 'assistant', new Date())),
+			};
+		}
+		if (!inspection.hasOpen) {
+			return { status: 'ok', file: parseBuoyFile(raw)! };
+		}
+		const text = currentText ?? (await this.index.readText(chapter));
 		const file = parseBuoyFile(raw, (state) => markAt(text, bodyLength(text), state, 'assistant', new Date()))!;
 		await this.write(chapter, file);
-		return file;
+		return { status: 'ok', file };
 	}
 	async read(chapter: string, text?: string): Promise<ChapterPosition> {
-		const [graph, file] = await Promise.all([this.index.outline(), this.serial(() => this.load(chapter, text))]);
+		const [graph, loaded] = await Promise.all([this.index.outline(), this.serial(() => this.load(chapter, text))]);
+		const file = loaded.status === 'missing' ? undefined : loaded.file;
 		const last = file?.marks.at(-1);
 		const position = last && resolve(graph, last.state);
 		const unreadable = graph.unreadable.filter((path) =>
 			last?.state.nodes.some((node) => node.id === path || node.id.startsWith(path + '#')),
 		);
-		return { chapter, graph, file, position, lost: last !== undefined && position === undefined, unreadable };
+		return { chapter, graph, file, buoyStatus: loaded.status, position, lost: last !== undefined && position === undefined, unreadable };
 	}
 	async status(chapter: string, text?: string): Promise<BuoyStatus> {
 		const at = await this.read(chapter, text);
@@ -108,32 +126,40 @@ export class Buoys {
 	}
 	async prepare(chapter: string, text: string): Promise<ChapterPosition> {
 		const at = await this.read(chapter, text);
-		if (at.file?.marks.length || !at.graph.leaves.length || bodyLength(text) >= 200) {
+		if (at.buoyStatus !== 'missing' || !at.graph.leaves.length || bodyLength(text) >= 200) {
 			return at;
 		}
 		const before = this.index.library.previousChapters(chapter, 1)[0];
-		const previous = before === undefined ? undefined : (await this.serial(() => this.load(before)))?.marks.at(-1)?.state;
+		const previousLoaded = before === undefined ? undefined : await this.serial(() => this.load(before));
+		const previous = previousLoaded && previousLoaded.status !== 'missing' ? previousLoaded.file?.marks.at(-1)?.state : undefined;
 		const position = initialPosition(at.graph, previous, this.index.library.companionOf('outline', chapter));
 		return position ? this.place(at, position, 'init', text) : at;
 	}
 	private async place(at: ChapterPosition, position: Position, by: MarkSource, text: string): Promise<ChapterPosition> {
 		const file = await this.serial(async () => {
-			const now = (await this.load(at.chapter)) ?? { version: BUOY_VERSION, chapter: at.chapter, marks: [] };
-			if (by === 'init' && now.marks.length) {
-				return now;
+			const loaded = await this.load(at.chapter);
+			if (loaded.status === 'corrupt') {
+				return undefined;
 			}
+			if (by === 'init' && loaded.status !== 'missing') {
+				return loaded.file;
+			}
+			const now = loaded.status === 'ok' ? loaded.file : { version: BUOY_VERSION, chapter: at.chapter, marks: [] };
 			now.marks.push(markAt(text, bodyLength(text), stateOf(position), by, new Date()));
 			await this.write(at.chapter, now);
 			return now;
 		});
+		if (!file) {
+			return at;
+		}
 		this.onChanged();
 		const current = resolve(at.graph, file.marks.at(-1)!.state);
-		return { ...at, file, position: current, lost: current === undefined };
+		return { ...at, file, buoyStatus: 'ok', position: current, lost: current === undefined };
 	}
 	update(at: ChapterPosition, text: string): void {
 		const every = this.settings.get()['position.updateChars'];
 		const chars = bodyLength(text);
-		if (this.disposed || every <= 0 || this.running.has(at.chapter) || !at.graph.leaves.length) {
+		if (this.disposed || every <= 0 || this.running.has(at.chapter) || !at.graph.leaves.length || at.buoyStatus === 'corrupt') {
 			return;
 		}
 		let job: Promise<unknown>;
@@ -199,7 +225,11 @@ export class Buoys {
 	private async commitAnswer(at: ChapterPosition, position: Position, by: MarkSource, text: string): Promise<boolean> {
 		// Check and append under the same queue: a manual mark must never be overtaken by a model reply.
 		const changed = await this.serial(async () => {
-			const now = await this.load(at.chapter);
+			const loaded = await this.load(at.chapter);
+			if (loaded.status === 'corrupt') {
+				return false;
+			}
+			const now = loaded.status === 'ok' ? loaded.file : undefined;
 			if (
 				this.disposed ||
 				(await this.index.outline()) !== at.graph ||
@@ -243,7 +273,7 @@ export class Buoys {
 			throw new Error(zh.buoyNoChapter);
 		}
 		const at = await this.read(chapter);
-		const text = (await this.index.read(chapter)).text;
+		const text = await this.index.readText(chapter);
 		if (at.unreadable.length && ['forward', 'back', 'relocate'].includes(action)) {
 			throw new Error(zh.buoyUnreadable(at.unreadable));
 		}

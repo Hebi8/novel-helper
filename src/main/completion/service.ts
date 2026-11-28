@@ -172,7 +172,7 @@ export class CompletionService {
 			}
 			const limits = this.settings.limits();
 			const library = index.library;
-			const read = async (path: string) => (await index.read(path)).text;
+			const read = (path: string) => index.readText(path);
 			const at = library.isChapter(input.path) ? await this.buoys(index).prepare(input.path, input.text) : undefined;
 			const outlinePath = at?.position ? undefined : library.companionOf('outline', input.path);
 			const [levels, outline, previous] = await Promise.all([

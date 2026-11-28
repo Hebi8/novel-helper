@@ -796,3 +796,63 @@ test('a position request aborted before response headers records one unpriced re
 	assert.equal(ledger.today().unknown, 1);
 	assert.ok(JSON.stringify(ledger.current()).includes('position'));
 });
+
+test('createLore and openCompanion do not overwrite files created concurrently before write', async (t) => {
+	const f = await fixture(t);
+	const lorePath = '人物/并发角色.md';
+	const loreFull = join(f.book, lorePath);
+	const summaryPath = chapter.replace('正文/', '摘要/');
+	const summaryFull = join(f.book, summaryPath);
+
+	const realMkdir = fs.mkdir;
+	let loreInjected = false;
+	let summaryInjected = false;
+	const spy = t.mock.method(fs, 'mkdir', async (...args: Parameters<typeof fs.mkdir>) => {
+		const result = await realMkdir(...args);
+		if (!loreInjected && String(args[0]) === dirname(loreFull)) {
+			loreInjected = true;
+			await writeFile(loreFull, '外部并发写入的设定');
+		}
+		if (!summaryInjected && String(args[0]) === dirname(summaryFull)) {
+			summaryInjected = true;
+			await writeFile(summaryFull, '外部并发写入的摘要');
+		}
+		return result;
+	});
+
+	try {
+		await assert.rejects(createLore(f.index, '并发角色', '人物'), /已经存在/);
+		assert.equal(await readFile(loreFull, 'utf8'), '外部并发写入的设定');
+
+		const opened = await openCompanion(f.index, chapter, 'summary');
+		assert.equal(opened, summaryPath);
+		assert.equal(await readFile(summaryFull, 'utf8'), '外部并发写入的摘要');
+	} finally {
+		spy.mock.restore();
+	}
+});
+
+test('background buoy reads do not swallow external disk fileChanged events', async (t) => {
+	const f = await fixture(t);
+	await f.index.read(chapter);
+	const events: string[] = [];
+	f.index.onFileChanged((file) => {
+		if (file.path === chapter) {
+			events.push(file.text);
+		}
+	});
+	const leaf = (await f.index.outline()).leaves[0];
+	await writeFile(join(f.book, chapter), '外部修改后的最新正文');
+	await f.buoys.act(chapter, 'in', leaf.id);
+	await f.index.refresh(chapter);
+	assert.deepEqual(events, ['外部修改后的最新正文']);
+});
+
+test('Buoys.prepare preserves corrupt buoy JSON without overwriting it with an init mark', async (t) => {
+	const f = await fixture(t);
+	const file = join(f.book, buoyPath(chapter));
+	const corrupt = '{"version":1,"chapter":';
+	await writeFile(file, corrupt);
+	await f.buoys.prepare(chapter, '短正文');
+	assert.equal(await readFile(file, 'utf8'), corrupt);
+});

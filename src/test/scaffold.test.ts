@@ -294,14 +294,14 @@ test('literal case-insensitive search groups files and caps displayed matches at
 	assert.deepEqual(searchTexts([], ''), { total: 0, groups: [], skipped: [] });
 });
 test('search skips GBK and mixed-newline files while returning every other matching file', async (t) => {
-	const { book } = await fixture(t);
+	const { book, index } = await fixture(t);
 	for (const path of ['正文/search.md', '大纲/search.md', '设定/search.txt', '摘要/search.md', 'notes/search.txt']) {
 		await mkdir(dirname(join(book, path)), { recursive: true });
 		await writeFile(join(book, path), 'Needle');
 	}
 	await writeFile(join(book, '设定/gbk.txt'), Buffer.from([0xd6, 0xd0, 0xce, 0xc4]));
 	await writeFile(join(book, '设定/mixed.txt'), 'one\r\ntwo\n');
-	const result = await searchBook(book, 'needle');
+	const result = await searchBook(index, 'needle');
 	assert.equal(result.total, 5);
 	assert.deepEqual(result.skipped.map((file) => file.path).sort(), ['设定/gbk.txt', '设定/mixed.txt']);
 });

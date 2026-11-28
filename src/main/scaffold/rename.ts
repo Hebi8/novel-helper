@@ -100,7 +100,7 @@ async function readBuoys(index: BookIndex) {
 	for (const path of await jsonFiles(index.root, BUOY_FOLDER, index.inICloud)) {
 		const raw = (await readOptional(join(index.root, path)))!;
 		const chapter = path.slice(BUOY_FOLDER.length + 1, -'.json'.length);
-		const text = hasOpenMarks(raw) ? (await index.read(chapter)).text : '';
+		const text = hasOpenMarks(raw) ? await index.readText(chapter) : '';
 		const file = parseBuoyFile(raw, (state) => markAt(text, text.length - frontmatterLength(text), state, 'assistant', new Date()));
 		if (!file) {
 			throw new Error(`${zh.renameBuoy}: ${path}`);

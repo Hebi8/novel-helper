@@ -12,7 +12,9 @@ import { readConflictDiff, resolveConflictCopy } from '../main/book/conflicts';
 import { isBookInICloud, parseTestICloudArg, readAuxiliaryOptional } from '../main/book/files';
 import { BookIndex } from '../main/book/indexer';
 import { Buoys } from '../main/buoys/service';
+import { quickItems } from '../main/reference/service';
 import { renameBook, renamePlan } from '../main/scaffold/rename';
+import { searchBook } from '../main/search/search';
 import { SettingsStore } from '../main/settings/store';
 import { defaults } from '../shared/defaults';
 import { UsageStore } from '../storage/usageStore';
@@ -405,5 +407,38 @@ describe('conflict copy detection', () => {
 		await store.revert(reverted.record!.id);
 		assert.equal(await readFile(join(book, chapterOriginal), 'utf8'), '扫描快照期间 iCloud 把副本更新成了 V2\n');
 		assert.equal(existsSync(join(book, chapterCopy)), false);
+	});
+
+	test('quickItems and searchBook exclude iCloud conflict copies and nested node_modules', async (t) => {
+		const root = await mkdtemp(join(tmpdir(), 'novel-conflict-search-'));
+		const icloud = join(root, 'icloud');
+		const book = join(icloud, 'book');
+		await cp(resolve('examples'), book, { recursive: true });
+		t.after(() => rm(root, { recursive: true, force: true }));
+
+		const conflictCopy = '正文/第一卷 雾港/第一幕 来信/第2章 灯塔 2.md';
+		const packageDoc = '资料/node_modules/pkg/README.md';
+		await writeFile(join(book, conflictCopy), '仅存于冲突副本的关键词');
+		await mkdir(join(book, '资料/node_modules/pkg'), { recursive: true });
+		await writeFile(join(book, packageDoc), '仅存于依赖目录的关键词');
+
+		const index = new BookIndex(book, defaults, icloud);
+		t.after(() => index.dispose());
+		await index.load();
+
+		const items = await quickItems(index);
+		assert.equal(
+			items.some((item) => item.path === conflictCopy),
+			false,
+		);
+		assert.equal(
+			items.some((item) => item.path === packageDoc),
+			false,
+		);
+
+		const conflictHits = await searchBook(index, '仅存于冲突副本的关键词');
+		assert.equal(conflictHits.total, 0);
+		const pkgHits = await searchBook(index, '仅存于依赖目录的关键词');
+		assert.equal(pkgHits.total, 0);
 	});
 });

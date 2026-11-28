@@ -55,5 +55,6 @@ export function nameProblem(name: string, siblings: readonly string[]): NameProb
 	if (/[\\/]/.test(name)) {
 		return 'separator';
 	}
-	return siblings.includes(name.trim()) ? 'taken' : undefined;
+	const lower = name.trim().toLowerCase();
+	return siblings.some((sibling) => sibling.toLowerCase() === lower) ? 'taken' : undefined;
 }

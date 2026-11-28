@@ -8,6 +8,7 @@ import { watch, type FSWatcher } from 'node:fs';
 import { join, basename, matchesGlob } from 'node:path';
 import { Library, globRootDepth, globFolders, type FileKind, type Rename } from '../../core/library';
 import { markerOf } from '../../core/scaffold';
+import { skipsFolder } from '../../core/snapshot';
 import {
 	MARKER_FILE,
 	SCAN_DEPTH,
@@ -22,7 +23,7 @@ import { zh } from '../../shared/strings';
 import { countWords } from '../../core/text';
 import { defaults, type Settings } from '../../shared/defaults';
 import type { Book, DiskFile, ListedBook, SaveResult } from '../../shared/api';
-import { safePath } from '../scaffold/disk';
+import { createFile, info, safePath } from '../scaffold/disk';
 import { bookNames } from './names';
 import {
 	atomicWrite,
@@ -59,8 +60,19 @@ async function children(directory: string) {
 function visiblePath(path: string): boolean {
 	return path.split('/').every((segment) => !segment.startsWith('.'));
 }
+function insideSkippedFolder(path: string): boolean {
+	const parts = path.split('/');
+	let current = '';
+	for (let i = 0; i < parts.length - 1; i++) {
+		current = current ? `${current}/${parts[i]}` : parts[i];
+		if (skipsFolder(current)) {
+			return true;
+		}
+	}
+	return false;
+}
 function proseFile(path: string): boolean {
-	return visiblePath(path) && /\.(md|txt)$/.test(path);
+	return visiblePath(path) && !insideSkippedFolder(path) && /\.(md|txt)$/.test(path);
 }
 export async function scanFiles(root: string, relative: string): Promise<string[]> {
 	const entries = await children(join(root, relative));
@@ -70,7 +82,10 @@ export async function scanFiles(root: string, relative: string): Promise<string[
 				.filter((entry) => visiblePath(`${relative}/${entry.name}`))
 				.map(async (entry) => {
 					const path = relative ? `${relative}/${entry.name}` : entry.name;
-					return entry.isDirectory() ? scanFiles(root, path) : entry.isFile() && proseFile(path) ? [path] : [];
+					if (entry.isDirectory()) {
+						return skipsFolder(path) ? [] : scanFiles(root, path);
+					}
+					return entry.isFile() && proseFile(path) ? [path] : [];
 				}),
 		)
 	).flat();
@@ -283,7 +298,7 @@ export class BookIndex {
 			if (!this.roots.some((root) => path === root || path.startsWith(root + '/')) && !this.opened.has(path)) {
 				return;
 			}
-			if (!visiblePath(path)) {
+			if (!visiblePath(path) || insideSkippedFolder(path) || skipsFolder(path)) {
 				return;
 			}
 			this.pending.add(path);
@@ -324,6 +339,14 @@ export class BookIndex {
 			counts[path] = this.wordCounts.get(path) ?? 0;
 		}
 		return counts;
+	}
+	async proseFiles(): Promise<string[]> {
+		const paths = await scanFiles(this.root, '');
+		const conflicts = new Set([...this.conflicts.keys(), ...findConflictCopies(paths, this.inICloud).map((item) => item.path)]);
+		return paths.filter((path) => !conflicts.has(path));
+	}
+	async readText(path: string): Promise<string> {
+		return (await readDocument(join(this.root, path)))?.text ?? '';
 	}
 	async read(path: string): Promise<DiskFile> {
 		const content = await readDocument(join(this.root, path));
@@ -530,6 +553,24 @@ export class BookIndex {
 	async refresh(path: string): Promise<void> {
 		await this.enqueue(() => this.updateFile(path, true));
 		this.notify();
+	}
+	create(path: string, content: string, options?: { ignoreExisting?: boolean }): Promise<boolean> {
+		return this.enqueue(async () => {
+			if (options?.ignoreExisting && (await info(join(this.root, path)))) {
+				return false;
+			}
+			try {
+				await createFile(this.root, path, content);
+			} catch (error) {
+				if (options?.ignoreExisting && (error as NodeJS.ErrnoException).code === 'EEXIST') {
+					return false;
+				}
+				throw error;
+			}
+			await this.updateFile(path, true);
+			this.notify();
+			return true;
+		});
 	}
 	mutate(path: string, change: (raw: string | undefined) => string | undefined): Promise<void> {
 		return this.enqueue(async () => {

@@ -87,7 +87,7 @@ function isWhole(mark: Mark | OpenMark): mark is Mark {
 }
 
 /** A buoy file as written, with the marks whose buoys can be read; undefined for text that is not one. */
-function readMarks(text: string): { version: number; chapter: string; marks: Array<Mark | OpenMark> } | undefined {
+function readMarks(text: string): { version: number; chapter: string; marks: Array<Mark | OpenMark>; complete: boolean } | undefined {
 	let data: unknown;
 	try {
 		data = JSON.parse(text);
@@ -98,7 +98,19 @@ function readMarks(text: string): { version: number; chapter: string; marks: Arr
 	if (typeof data !== 'object' || data === null || typeof file.version !== 'number' || typeof file.chapter !== 'string' || !Array.isArray(file.marks)) {
 		return undefined;
 	}
-	return { version: file.version, chapter: file.chapter, marks: file.marks.filter((mark) => isState(mark?.state)) };
+	const marks = file.marks.filter((mark) => isState(mark?.state));
+	return { version: file.version, chapter: file.chapter, marks, complete: marks.length === file.marks.length };
+}
+
+export type BuoyInspection = { status: 'invalid' } | { status: 'ok'; complete: boolean; hasOpen: boolean };
+
+/** Reports whether raw buoy JSON can be parsed cleanly and rewritten without dropping unknown marks. */
+export function inspectBuoyFile(text: string): BuoyInspection {
+	const file = readMarks(text);
+	if (!file) {
+		return { status: 'invalid' };
+	}
+	return { status: 'ok', complete: file.complete, hasOpen: file.marks.some((mark) => !isWhole(mark)) };
 }
 
 /** Whether a buoy file has marks that only say where the buoys are: `parseBuoyFile` needs a `fill` to keep those. */
@@ -113,7 +125,13 @@ export function hasOpenMarks(text: string): boolean {
  */
 export function parseBuoyFile(text: string, fill?: (state: BuoyState) => Mark): BuoyFile | undefined {
 	const file = readMarks(text);
-	return file && { ...file, marks: file.marks.flatMap((mark) => (isWhole(mark) ? [mark] : fill ? [fill(mark.state)] : [])) };
+	return (
+		file && {
+			version: file.version,
+			chapter: file.chapter,
+			marks: file.marks.flatMap((mark) => (isWhole(mark) ? [mark] : fill ? [fill(mark.state)] : [])),
+		}
+	);
 }
 
 /** Buoys with their nodes found in the outline as it is now. */

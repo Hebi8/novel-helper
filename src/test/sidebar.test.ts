@@ -251,6 +251,7 @@ describe('names for new chapters and levels', () => {
 		assert.equal(nameProblem('..', []), 'empty');
 		assert.equal(nameProblem('第一卷/雾', []), 'separator');
 		assert.equal(nameProblem('第1章 ', ['第1章', '第2章']), 'taken');
+		assert.equal(nameProblem('chapter 1', ['Chapter 1']), 'taken');
 		assert.equal(nameProblem('第3章 钟？', ['第1章']), undefined);
 	});
 });
