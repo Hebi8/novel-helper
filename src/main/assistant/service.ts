@@ -32,12 +32,43 @@ export function assistantTranscriptPath(userData: string, root: string): string 
 	return join(userData, 'assistant', `${id}.json`);
 }
 
+export type SnapshotRecordLookup = (id: number) => Promise<SnapshotRecord | undefined>;
+
+export function defaultSnapshotLookup(userData: string, root: string): SnapshotRecordLookup {
+	let store: SnapshotStore | undefined;
+	return (id) => {
+		store ??= new SnapshotStore(root, userData, () => 1);
+		return store.get(id);
+	};
+}
+
+export async function isTurnRevertTarget(target: SnapshotRecord, lookup: SnapshotRecordLookup): Promise<boolean> {
+	const seen = new Set<number>();
+	let current: SnapshotRecord | undefined = target;
+	while (current) {
+		if (current.kind === 'turn') {
+			return true;
+		}
+		if (current.kind !== 'revert' || current.target === undefined || seen.has(current.id)) {
+			return false;
+		}
+		seen.add(current.id);
+		current = await lookup(current.target);
+	}
+	return false;
+}
+
+export function shouldRecordRevert(hasConversation: boolean, target: SnapshotRecord, lookup: SnapshotRecordLookup): Promise<boolean> {
+	return hasConversation ? Promise.resolve(true) : isTurnRevertTarget(target, lookup);
+}
+
 export async function recordRevertToDisk(
 	userData: string,
 	root: string,
 	target: SnapshotRecord,
 	record: SnapshotRecord,
 	language: StoryNames['language'],
+	lookup: SnapshotRecordLookup = defaultSnapshotLookup(userData, root),
 ): Promise<boolean> {
 	if (!record.changes?.length) {
 		return false;
@@ -53,8 +84,7 @@ export async function recordRevertToDisk(
 		}
 	}
 	const hasHistory = Boolean(saved && (saved.session || saved.items.length > 0));
-	const isTurnRevert = target.kind === 'turn' || (target.kind === 'revert' && target.target !== undefined);
-	if (!hasHistory && !isTurnRevert) {
+	if (!(await shouldRecordRevert(hasHistory, target, lookup))) {
 		return false;
 	}
 	const transcript = new Transcript(saved?.items);
@@ -828,7 +858,7 @@ export class AssistantService {
 		}
 	}
 	async newSession(): Promise<void> {
-		if (this.resetting || this.disposed) {
+		if (this.resetting || this.disposed || this.options.isReverting?.()) {
 			return;
 		}
 		this.resetting = true;

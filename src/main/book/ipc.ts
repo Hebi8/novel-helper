@@ -41,18 +41,20 @@ export function registerBook(ctx: MainContext): void {
 		await ctx.runExclusiveBookOp(
 			event.sender.id,
 			'savingToICloud',
-			async (book) => {
-				const targetDir = await copyBookToICloud(book.root, { trashItem: (fullPath) => shell.trashItem(fullPath) });
-				const opened = await ctx.open(targetDir, event.sender, true, {
-					notice: zh.savedToICloud(book.root),
-					replaceRecent: book.root,
-					replaceSender: true,
-				});
-				if (opened.kind !== 'opened') {
-					throw new Error(opened.kind === 'error' ? opened.message : zh.missingBook);
-				}
+			(book) => copyBookToICloud(book.root, { trashItem: (fullPath) => shell.trashItem(fullPath) }),
+			{
+				shouldSchedule: () => false,
+				afterSnapshot: async (targetDir, book) => {
+					const opened = await ctx.open(targetDir, event.sender, true, {
+						notice: zh.savedToICloud(book.root),
+						replaceRecent: book.root,
+						replaceSender: true,
+					});
+					if (opened.kind !== 'opened') {
+						throw new Error(opened.kind === 'error' ? opened.message : zh.missingBook);
+					}
+				},
 			},
-			{ shouldSchedule: () => false },
 		);
 	});
 	ipcMain.handle(channels.bookReveal, async (event, path: string) => {

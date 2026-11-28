@@ -376,7 +376,7 @@ export class BookIndex {
 			if (disk && !force && disk.text !== base) {
 				return { saved: false, disk: disk.text };
 			}
-			const full = disk ? join(this.root, path) : await safePath(this.root, path);
+			const full = force || !disk ? await safePath(this.root, path) : join(this.root, path);
 			if (!disk) {
 				await mkdir(dirname(full), { recursive: true });
 			}

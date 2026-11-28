@@ -24,7 +24,8 @@ import {
 	titleOf,
 } from '../core/snapshot';
 import { BookSnapshots } from '../main/assistant/snapshots';
-import { assistantTranscriptPath, recordRevertToDisk } from '../main/assistant/service';
+import { assistantTranscriptPath, isTurnRevertTarget, recordRevertToDisk } from '../main/assistant/service';
+import { notifyAssistantRevert } from '../main/assistant/ipc';
 import { BookIndex } from '../main/book/indexer';
 import { renameBook, renamePlan } from '../main/scaffold/rename';
 import { defaults, type Settings } from '../shared/defaults';
@@ -1207,5 +1208,54 @@ describe('timed snapshots', () => {
 		assert.equal(updated.items.at(-1)?.stop, 'reverted');
 		assert.equal(updated.notes.length, 1);
 		assert.match(updated.notes[0], /作者刚把故事目录退回/);
+	});
+
+	test('repeatedly undoing a timed revert traces target ancestry and never creates an assistant transcript, while turn chains still record', async () => {
+		const root = exampleCopy();
+		const userData = tempDir('novel-helper-userdata-');
+		const full = path.join(root, ...chapter.split('/'));
+		const original = fs.readFileSync(full, 'utf8');
+		const current: Settings = { ...structuredClone(defaults), 'snapshots.intervalMinutes': 0 };
+		const index = new BookIndex(root, current);
+		const snapshots = new BookSnapshots(userData, () => current);
+		const store = snapshots.store(root);
+		try {
+			const seed = await store.seed();
+			fs.writeFileSync(full, original + '\n定时点一。\n');
+			const first = (await store.timed(seed))!;
+			fs.writeFileSync(full, original + '\n定时点一。\n后来改动。\n');
+			await index.load();
+
+			const transcriptFile = assistantTranscriptPath(userData, root);
+			let targetId = first.id;
+			const existed: boolean[] = [];
+			for (let step = 0; step < 3; step++) {
+				const outcome = await snapshots.revert(root, targetId);
+				assert.equal(outcome.noop, false);
+				assert.ok(outcome.record);
+				await notifyAssistantRevert(userData, index, outcome.target, outcome.record);
+				existed.push(fs.existsSync(transcriptFile));
+				targetId = outcome.record.id;
+			}
+			assert.deepEqual(existed, [false, false, false]);
+
+			// Multi-hop ancestry helper recognizes turn chains, rejects timed/conflict chains, and terminates on cycles.
+			const records = new Map<number, SnapshotRecord>([
+				[1, { id: 1, time: '', kind: 'turn', files: {} }],
+				[2, { id: 2, time: '', kind: 'revert', target: 1, files: {} }],
+				[3, { id: 3, time: '', kind: 'revert', target: 2, files: {} }],
+				[10, { id: 10, time: '', kind: 'conflict', files: {} }],
+				[11, { id: 11, time: '', kind: 'revert', target: 10, files: {} }],
+				[12, { id: 12, time: '', kind: 'revert', target: 11, files: {} }],
+				[20, { id: 20, time: '', kind: 'revert', target: 21, files: {} }],
+				[21, { id: 21, time: '', kind: 'revert', target: 20, files: {} }],
+			]);
+			const lookup = async (id: number) => records.get(id);
+			assert.equal(await isTurnRevertTarget(records.get(3)!, lookup), true);
+			assert.equal(await isTurnRevertTarget(records.get(12)!, lookup), false);
+			assert.equal(await isTurnRevertTarget(records.get(20)!, lookup), false);
+		} finally {
+			index.dispose();
+		}
 	});
 });

@@ -202,7 +202,7 @@ if (!app.requestSingleInstanceLock()) {
 						drainCompletion: (owner) => completion.drain(owner),
 						writeSnapshot: (root, task, shouldSchedule) => snapshots.write(root, task, shouldSchedule),
 						onLockChanged: () => {
-							mainShell?.publishTabBar();
+							mainShell?.onBookLockChanged();
 							installMenu(context);
 						},
 					},

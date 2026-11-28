@@ -7,9 +7,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve, basename, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { AgentClient, CLAUDE_ADAPTER } from '../acp/client';
-import { AssistantService } from '../main/assistant/service';
+import { AssistantService, assistantTranscriptPath, recordRevertToDisk, shouldRecordRevert } from '../main/assistant/service';
 import { AssistantRegistry } from '../main/assistant/registry';
 import { BookSnapshots } from '../main/assistant/snapshots';
+import { refreshBookAfterAssistant } from '../main/reference/service';
 import { cachedLoginPath } from '../main/assistant/environment';
 import { bookNames } from '../main/book/names';
 import { BookIndex } from '../main/book/indexer';
@@ -1400,5 +1401,170 @@ test('transcript save failure releases busy and recovers the save queue for subs
 	} finally {
 		failWrites = false;
 		spy.mock.restore();
+	}
+});
+
+test('AssistantRegistry serializes first-mount hydration behind an in-flight snapshot revert write so transcript items and notes are preserved', async (t) => {
+	const { service: initial, book, userData, index, open, snapshots } = await fixture(t);
+	await initial.dispose();
+
+	const store = snapshots.store(book);
+	const seed = await store.seed();
+	await writeFile(join(book, chapter), 'v1');
+	const first = (await store.timed(seed))!;
+	await writeFile(join(book, chapter), 'v2');
+	await index.load();
+
+	const transcript = assistantTranscriptPath(userData, book);
+	await mkdir(dirname(transcript), { recursive: true });
+	await writeFile(transcript, JSON.stringify({ items: [{ kind: 'user', text: '旧对话' }], notes: [] }));
+
+	const registry = new AssistantRegistry();
+	const realRename = fsp.rename;
+	let renameEntered!: () => void;
+	const entered = new Promise<void>((resolve) => {
+		renameEntered = resolve;
+	});
+	let releaseRename!: () => void;
+	const release = new Promise<void>((resolve) => {
+		releaseRename = resolve;
+	});
+	const renameSpy = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+		if (String(args[1]) === transcript) {
+			renameEntered();
+			await release;
+		}
+		return realRename(...args);
+	});
+	try {
+		const reverting = registry.runRevert(book, () =>
+			snapshots.revert(book, first.id, async (reverted) => {
+				if (reverted.record?.changes?.length) {
+					await refreshBookAfterAssistant(
+						index,
+						reverted.record.changes.map((c) => c.path),
+						() => {},
+					);
+					await recordRevertToDisk(userData, book, reverted.target, reverted.record, bookNames(index).language, (id) => store.get(id));
+				}
+			}),
+		);
+		await entered;
+
+		// Opening the assistant panel while revert is mid-write must wait until the revert transcript write completes.
+		let hydrated = false;
+		const mounting = registry.get(book, async () => {
+			const loaded = await open();
+			hydrated = true;
+			return loaded;
+		});
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		assert.equal(hydrated, false);
+
+		releaseRename();
+		await reverting;
+		const loaded = await mounting;
+		assert.equal(hydrated, true);
+		assert.equal(loaded.state().items.length, 2);
+
+		await registry.close(book);
+		const persisted = JSON.parse(await readFile(transcript, 'utf8')) as { items: Item[]; notes: string[] };
+		assert.equal(persisted.items.length, 2);
+		assert.equal(persisted.notes.length, 1);
+	} finally {
+		releaseRename();
+		renameSpy.mock.restore();
+		await registry.closeAll();
+	}
+});
+
+test('book close and shutdown drain wait for in-flight revert refresh and transcript recording while keeping isReverting active', async (t) => {
+	const { service: initial, book, userData, index, open, snapshots } = await fixture(t);
+	await initial.dispose();
+
+	const store = snapshots.store(book);
+	const seed = await store.seed();
+	await writeFile(join(book, chapter), 'v1');
+	const first = (await store.timed(seed))!;
+	await writeFile(join(book, chapter), 'v2');
+	await index.load();
+
+	const transcript = assistantTranscriptPath(userData, book);
+	await mkdir(dirname(transcript), { recursive: true });
+	await writeFile(transcript, JSON.stringify({ items: [{ kind: 'user', text: '旧对话' }], notes: [] }));
+
+	const registry = new AssistantRegistry();
+	const mounted = await registry.get(book, () => open());
+
+	const realRefresh = index.refreshPaths.bind(index);
+	let refreshEntered!: () => void;
+	const entered = new Promise<void>((resolve) => {
+		refreshEntered = resolve;
+	});
+	let releaseRefresh!: () => void;
+	const release = new Promise<void>((resolve) => {
+		releaseRefresh = resolve;
+	});
+	index.refreshPaths = async (paths) => {
+		refreshEntered();
+		await release;
+		return realRefresh(paths);
+	};
+
+	try {
+		const reverting = registry.runRevert(book, () =>
+			snapshots.revert(book, first.id, async (reverted) => {
+				if (reverted.record?.changes?.length) {
+					await refreshBookAfterAssistant(
+						index,
+						reverted.record.changes.map((c) => c.path),
+						() => {},
+					);
+					const existing = registry.existing(book);
+					if (existing) {
+						const assistant = await existing;
+						if (await shouldRecordRevert(assistant.hasConversation(), reverted.target, (id) => store.get(id))) {
+							await assistant.recordRevert(reverted.target, reverted.record);
+						}
+					}
+				}
+			}),
+		);
+		await entered;
+
+		// While refreshPaths is in flight, isReverting must remain active and block concurrent sends.
+		assert.equal(snapshots.isReverting(book), true);
+		assert.equal(await mounted.send('say 回退刷新中不该发消息'), false);
+
+		// Simulate book close + will-quit drain: neither may finish before refresh and transcript recording complete.
+		const settled = (async () => {
+			const busy = registry.busy(book);
+			await registry.close(book);
+			return busy;
+		})();
+		const closeTask = snapshots.close(book, undefined, settled);
+		let quitApproved = false;
+		const quitDrain = (async () => {
+			await Promise.all([closeTask, registry.closeAll()]);
+			await snapshots.drain();
+			quitApproved = true;
+		})();
+
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		assert.equal(quitApproved, false);
+		assert.equal(snapshots.isReverting(book), true);
+
+		releaseRefresh();
+		await Promise.all([reverting, quitDrain]);
+		assert.equal(quitApproved, true);
+		assert.equal(snapshots.isReverting(book), false);
+		assert.equal(await readFile(join(book, chapter), 'utf8'), 'v1');
+		const persisted = JSON.parse(await readFile(transcript, 'utf8')) as { items: Item[]; notes: string[] };
+		assert.equal(persisted.items.length, 2);
+		assert.equal(persisted.notes.length, 1);
+	} finally {
+		releaseRefresh();
+		index.refreshPaths = realRefresh;
+		await registry.closeAll();
 	}
 });

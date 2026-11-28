@@ -5,6 +5,7 @@ import { useWorkspace } from '../workspace';
 export function ConflictBar({ document, reload, close }: { document?: DocumentModel; reload(): void; close(): void }) {
 	useDocument(document);
 	const workspace = useWorkspace();
+	const resolving = Boolean(document?.resolvingConflict);
 	return (
 		<>
 			{document?.conflict !== undefined ? (
@@ -27,6 +28,7 @@ export function ConflictBar({ document, reload, close }: { document?: DocumentMo
 						</button>
 					) : null}
 					<button
+						disabled={resolving}
 						onClick={() => {
 							void document.save(true);
 						}}
@@ -34,9 +36,12 @@ export function ConflictBar({ document, reload, close }: { document?: DocumentMo
 						{zh.keepMine}
 					</button>
 					{document.conflictMissing ? (
-						<button onClick={close}>{zh.discardAndClose}</button>
+						<button disabled={resolving} onClick={close}>
+							{zh.discardAndClose}
+						</button>
 					) : (
 						<button
+							disabled={resolving}
 							onClick={() => {
 								document.useDisk();
 								reload();

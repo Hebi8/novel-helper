@@ -73,6 +73,7 @@ export class BookWindow {
 	private activeCloseTasks = 0;
 	private closeChain: Promise<void> = Promise.resolve();
 	private windowClosingApproved = false;
+	private pendingFocusTabId?: number;
 	private readonly tabBarTracker = new TabBarTracker();
 
 	constructor(private readonly options: BookWindowOptions) {
@@ -305,6 +306,7 @@ export class BookWindow {
 		if (this.isLocked()) {
 			return;
 		}
+		this.pendingFocusTabId = undefined;
 		const next = this.tabs.find((tab) => tab.id === id);
 		if (!next) {
 			return;
@@ -315,10 +317,38 @@ export class BookWindow {
 			return;
 		}
 		const current = this.activeTab();
-		if (current?.index && !current.view.webContents.isDestroyed()) {
+		if (current?.index && current.view && !current.view.webContents.isDestroyed()) {
 			current.view.webContents.send(channels.command, 'blur');
 		}
 		this.activateEntry(next, true);
+	}
+
+	onBookLockChanged(): void {
+		if (this.flushPendingFocusTab()) {
+			return;
+		}
+		this.publishTabBar();
+	}
+
+	private focusFailedCloseTab(id: number): void {
+		if (this.isLocked()) {
+			this.pendingFocusTabId = id;
+			return;
+		}
+		this.selectTab(id);
+	}
+
+	private flushPendingFocusTab(): boolean {
+		if (this.isLocked() || this.pendingFocusTabId === undefined) {
+			return false;
+		}
+		const targetId = this.pendingFocusTabId;
+		this.pendingFocusTabId = undefined;
+		if (!this.tabs.some((tab) => tab.id === targetId) || this.activeId === targetId) {
+			return false;
+		}
+		this.selectTab(targetId);
+		return true;
 	}
 
 	selectIndex(index: number): void {
@@ -364,7 +394,7 @@ export class BookWindow {
 				const saved = await this.flushTab(tab);
 				if (!saved || this.isTransferLocked() || !this.tabs.includes(tab)) {
 					if (!saved && this.tabs.includes(tab) && !this.closingWindow) {
-						this.selectTab(tab.id);
+						this.focusFailedCloseTab(tab.id);
 					}
 					return false;
 				}
@@ -532,6 +562,9 @@ export class BookWindow {
 		this.options.initialResults.delete(entry.id);
 		this.options.initialNotices.delete(entry.id);
 		this.options.bookLocks.delete(entry.id);
+		if (this.pendingFocusTabId === entry.id) {
+			this.pendingFocusTabId = undefined;
+		}
 		if (entry.index) {
 			entry.index.dispose();
 			this.options.onBookClosed(entry.index.root);
@@ -614,6 +647,9 @@ export class BookWindow {
 		for (const tab of this.tabs) {
 			this.sendClosingState(tab);
 		}
+		if (!closing && this.flushPendingFocusTab()) {
+			return;
+		}
 		this.publishTabBar();
 		this.options.onStateChanged();
 	}
@@ -662,7 +698,7 @@ export class BookWindow {
 					this.setClosingWindow(false);
 					this.options.cancelQuitting();
 					if (!saved && this.tabs.includes(tab)) {
-						this.selectTab(tab.id);
+						this.focusFailedCloseTab(tab.id);
 					}
 					return;
 				}

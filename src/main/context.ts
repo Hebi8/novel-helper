@@ -21,12 +21,12 @@ export interface MainContext {
 	canSaveFocusedBookToICloud(): boolean;
 	isMainWindowLocked(): boolean;
 	isViewClosing(event: Pick<IpcMainInvokeEvent, 'sender'>): boolean;
-	runExclusiveBookOp<T>(
+	runExclusiveBookOp<T, R = T>(
 		senderId: number,
 		kind: BookLockKind,
 		work: (book: BookIndex) => Promise<T>,
-		options?: ExclusiveBookOpOptions<T>,
-	): Promise<T>;
+		options?: ExclusiveBookOpOptions<T, R>,
+	): Promise<R>;
 	isFocusMode(event: Pick<IpcMainInvokeEvent, 'sender'>): boolean;
 	settings: SettingsStore;
 	secrets: SecretStore;

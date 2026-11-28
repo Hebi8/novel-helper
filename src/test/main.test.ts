@@ -16,11 +16,14 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BookIndex, findStories } from '../main/book/indexer';
 import { runExclusiveBookOperation, type BookLockKind } from '../main/book/exclusive';
+import { copyBookToICloud } from '../main/book/icloud';
 import { BookSnapshots } from '../main/assistant/snapshots';
 import { BookWordsService } from '../main/book/words';
 import { atomicWrite } from '../main/book/files';
 import { SettingsStore } from '../main/settings/store';
 import { CompletionService } from '../main/completion/service';
+import { BookWindow } from '../main/window/bookWindow';
+import { buoyPath } from '../core/buoy';
 import { buildTabItems, TabBarTracker } from '../main/window/tabBarState';
 import { buildMenuTemplate, formatRecentBookLabels, type MenuContext } from '../main/window/menuTemplate';
 import { refreshBookAfterAssistant } from '../main/reference/service';
@@ -818,12 +821,203 @@ test('BookIndex distinguishes missing files from empty files and recreates missi
 	assert.equal(await readFile(join(book, nested), 'utf8'), '留下的正文');
 	assert.equal(index.library.isChapter(nested), true);
 
-	// Forced save rejects symlinks outside the book root.
+	// Forced save rejects symlinks outside the book root for both missing and existing symlink targets.
 	const outsideDir = join(root, 'outside');
 	await mkdir(outsideDir, { recursive: true });
 	await fs.symlink(outsideDir, join(book, '正文/外链卷'));
 	await assert.rejects(index.save('正文/外链卷/逃逸.md', '内容', '', true), /符号链接/);
 	assert.equal(nativeFs.existsSync(join(outsideDir, '逃逸.md')), false);
+
+	const outsideFile = join(outsideDir, 'target.md');
+	await writeFile(outsideFile, '外部原文');
+	await fs.symlink(outsideFile, join(book, '正文/外链章.md'));
+	await assert.rejects(index.save('正文/外链章.md', '试图覆盖', '外部原文', true), /符号链接/);
+	assert.equal(await readFile(outsideFile, 'utf8'), '外部原文');
+});
+
+test('runExclusiveBookOperation runs afterSnapshot outside snapshots.write so old-root buoy writes do not deadlock replaceBook', async (t) => {
+	const { root, book, index } = await fixture(t);
+	const userData = join(root, 'userData');
+	const fakeCloud = join(root, 'fakeCloud');
+	await mkdir(userData, { recursive: true });
+	await mkdir(join(fakeCloud, 'com~apple~CloudDocs'), { recursive: true });
+
+	const settings = new SettingsStore(userData);
+	settings.set('snapshots.intervalMinutes', 0);
+	const usage = new UsageStore(join(userData, 'usage'));
+	const completion = new CompletionService(settings, usage, () => undefined);
+	const snapshots = new BookSnapshots(userData, () => settings.get());
+	await snapshots.open(book);
+
+	let buoyWriteQueued!: () => void;
+	const reachedBuoyWrite = new Promise<void>((resolve) => {
+		buoyWriteQueued = resolve;
+	});
+	completion.beforeWrite = (bookRoot, work) => {
+		const queued = snapshots.beforeWrite(bookRoot, work);
+		buoyWriteQueued();
+		return queued;
+	};
+
+	const locks = new Map<number, BookLockKind>();
+	let lockDuringAfterSnapshot: BookLockKind | undefined;
+	const deps = {
+		locks,
+		bookForSender: (id: number) => (id === 1 ? index : undefined),
+		isBookBusy: () => false,
+		isClosing: () => false,
+		cancelCompletion: (owner: string) => completion.cancel(owner),
+		closeBookCompletion: (bookRoot: string) => completion.closeBook(bookRoot),
+		drainCompletion: (owner: string) => completion.drain(owner),
+		writeSnapshot: <T>(bookRoot: string, work: () => Promise<T>, shouldSchedule?: (result: T) => boolean) =>
+			snapshots.write(bookRoot, work, shouldSchedule),
+		onLockChanged: () => {},
+	};
+
+	const oldTab = { id: 1, index, view: { setVisible() {} } };
+	let tornDownId: number | undefined;
+	const shell = Object.assign(Object.create(BookWindow.prototype) as object, {
+		tabs: [oldTab],
+		activeId: 1,
+		createTabEntry: (newIndex: BookIndex) => ({ id: 2, index: newIndex }),
+		layout() {},
+		publishTabBar() {},
+		teardownTabEntry(entry: { id: number }) {
+			tornDownId = entry.id;
+		},
+		window: { setTitle() {} },
+		options: {
+			windows: { replaceOpen() {} },
+			onStateChanged() {},
+			completion,
+		},
+	}) as unknown as BookWindow;
+
+	let replacementIndex: BookIndex | undefined;
+	t.after(() => replacementIndex?.dispose());
+
+	const op = runExclusiveBookOperation(
+		deps,
+		1,
+		'savingToICloud',
+		(liveBook) => copyBookToICloud(liveBook.root, { icloudRoot: fakeCloud, trashItem: async () => {} }),
+		{
+			shouldSchedule: () => false,
+			afterSnapshot: async (targetDir, liveBook) => {
+				lockDuringAfterSnapshot = locks.get(1);
+				// Simulate an old-root buoy write arriving after copy verification while opening the iCloud target.
+				const buoyFile = join(liveBook.root, buoyPath(chapter));
+				await mkdir(join(buoyFile, '..'), { recursive: true });
+				await writeFile(
+					buoyFile,
+					JSON.stringify({
+						version: 1,
+						chapter,
+						marks: [{ by: 'assistant', state: { kind: 'in', nodes: [{ id: '大纲/全书.md', title: '全书' }] } }],
+					}),
+				);
+				void completion.buoys(liveBook).status(chapter, '正文');
+				await reachedBuoyWrite;
+				replacementIndex = new BookIndex(targetDir, settings.get(), fakeCloud);
+				await shell.replaceBook(1, replacementIndex);
+			},
+		},
+	);
+
+	const outcome = await Promise.race([op.then(() => 'done'), sleep(1000).then(() => 'deadlocked')]);
+	assert.equal(outcome, 'done');
+	assert.equal(lockDuringAfterSnapshot, 'savingToICloud');
+	assert.equal(locks.size, 0);
+	assert.equal(tornDownId, 1);
+	assert.equal((shell as unknown as { tabs: Array<{ id: number }> }).tabs[0].id, 2);
+});
+
+test('BookWindow defers focusing a background tab whose close failed while another book holds an exclusive lock and switches once unlocked', async () => {
+	const locks = new Map<number, BookLockKind>();
+	let resolveSave!: (saved: boolean) => void;
+	const saving = new Promise<boolean>((resolve) => {
+		resolveSave = resolve;
+	});
+	let flushEntered!: () => void;
+	const enteredFlush = new Promise<void>((resolve) => {
+		flushEntered = resolve;
+	});
+	let resolveRename!: () => void;
+	const renameGate = new Promise<void>((resolve) => {
+		resolveRename = resolve;
+	});
+
+	const tabA = {
+		id: 1,
+		index: { root: 'A' } as BookIndex,
+		closing: false,
+		ready: true,
+		closeGate: { needsFlush: () => true },
+		view: { webContents: { isDestroyed: () => true } },
+	};
+	const tabB = {
+		id: 2,
+		index: { root: 'B' } as BookIndex,
+		closing: false,
+		ready: true,
+		closeGate: { needsFlush: () => false },
+		view: { webContents: { isDestroyed: () => true } },
+	};
+
+	let tabBarPublishes = 0;
+	const shell = Object.assign(Object.create(BookWindow.prototype) as object, {
+		tabs: [tabA, tabB],
+		activeId: 2,
+		closeChain: Promise.resolve(),
+		activeCloseTasks: 0,
+		closingWindow: false,
+		windowClosingApproved: false,
+		window: { isDestroyed: () => false },
+		options: { bookLocks: locks },
+		sendClosingState() {},
+		publishTabBar() {
+			tabBarPublishes++;
+		},
+		flushTab() {
+			flushEntered();
+			return saving;
+		},
+		activateEntry(tab: { id: number }) {
+			(shell as unknown as { activeId: number }).activeId = tab.id;
+			tabBarPublishes++;
+		},
+	}) as unknown as BookWindow;
+
+	const closingA = shell.closeTab(1);
+	await enteredFlush;
+
+	const renamingB = runExclusiveBookOperation(
+		{
+			locks,
+			bookForSender: (id) => (id === 2 ? tabB.index : undefined),
+			isBookBusy: () => false,
+			isClosing: (id) => shell.isViewClosing(id),
+			onLockChanged: () => shell.onBookLockChanged(),
+			cancelCompletion: () => {},
+			closeBookCompletion: async () => {},
+			drainCompletion: async () => {},
+			writeSnapshot: (_root, work) => work(),
+		},
+		2,
+		'renaming',
+		() => renameGate,
+	);
+
+	// Background tab A fails to save while B holds the exclusive lock: cannot switch yet, so B stays active.
+	resolveSave(false);
+	assert.equal(await closingA, false);
+	assert.equal(shell.activeSenderId(), 2);
+
+	// Once B releases its lock, BookWindow switches to A so the user sees the failed close conflict.
+	resolveRename();
+	await renamingB;
+	assert.equal(shell.activeSenderId(), 1);
+	assert.ok(tabBarPublishes >= 2);
 });
 
 test('runExclusiveBookOperation holds a single lock, awaits closeBook buoy disposal, generates renamePlan inside snapshots.write, and checks assistant busy', async (t) => {

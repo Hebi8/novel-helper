@@ -1142,3 +1142,127 @@ test('single-tab Cmd+W freezes target view before save and through background te
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+test('single-tab close freeze keeps open modal drafts intact when a save conflict cancels closing', async () => {
+	const root = await realpath(await mkdtemp(join(tmpdir(), 'novel-tabs-modal-draft-e2e-')));
+	const bookA = join(root, '雾港');
+	const bookB = join(root, '旧稿');
+	const data = join(root, 'data');
+
+	await cp(resolve('examples'), bookA, { recursive: true });
+	await cp(resolve('examples'), bookB, { recursive: true });
+	await mkdir(data, { recursive: true });
+
+	const originalChap2 = await readFile(join(bookA, chapter2), 'utf8');
+
+	await writeFile(
+		join(data, 'windows.json'),
+		JSON.stringify({
+			open: [bookA, bookB],
+			active: bookA,
+			recent: [bookA, bookB],
+			books: {
+				[bookA]: { tabs: [{ path: chapter2, anchor: 0, head: 0 }], active: chapter2 },
+				[bookB]: { tabs: [{ path: chapter2, anchor: 0, head: 0 }], active: chapter2 },
+			},
+		}),
+	);
+	await writeFile(join(data, 'settings.json'), JSON.stringify({ enabled: false, 'snapshots.intervalMinutes': 0 }));
+
+	let app: ElectronApplication | undefined;
+	let exited: Promise<void> | undefined;
+	try {
+		app = await electron.launch({
+			env: cleanEnv(),
+			args: [resolve('dist/main/index.js'), '--test-mode', `--user-data-dir=${data}`],
+		});
+		exited = new Promise((done) => app!.process().once('exit', () => done()));
+
+		const tabs = await tabBarPage(app);
+		await tabs.waitForLoadState('domcontentloaded');
+		const pageA = await pageForBook(app, '雾港');
+		const editorA = pageA.locator(`.cm-content[aria-label="${chapter2}"]`);
+		await expect(editorA).toContainText('林小满');
+
+		// Edit chapter2 so closing tab A must flush it, then open NewLoreDialog and enter an uncommitted draft.
+		await editorA.click();
+		await pageA.keyboard.press('Meta+ArrowDown');
+		await pageA.keyboard.insertText('弹窗草稿前的未存字。');
+
+		await pageA.locator('.sidebar.left .segments').getByRole('button', { name: '设定', exact: true }).click();
+		await pageA.getByRole('button', { name: '＋ 新建条目', exact: true }).click();
+		const newLore = pageA.getByRole('dialog', { name: '新建条目', exact: true });
+		await expect(newLore).toBeVisible();
+		const nameInput = newLore.locator('.lore-dialog-name');
+		await nameInput.fill('雾港守灯人');
+		await expect(nameInput).toHaveValue('雾港守灯人');
+
+		// Pause save read on chapter2, trigger single-tab close from TabBar, and verify BlockingOverlay covers the dialog without unmounting it.
+		await app.evaluate(
+			(_electron, targetChapter) => {
+				const fs = process.getBuiltinModule('node:fs/promises')!;
+				const origReadFile = fs.readFile.bind(fs);
+				const state = globalThis as typeof globalThis & {
+					modalSavePaused?: boolean;
+					releaseModalSave?: () => void;
+					restoreModalRead?: () => void;
+				};
+				state.modalSavePaused = false;
+				const gate = new Promise<void>((resolve) => {
+					state.releaseModalSave = resolve;
+				});
+				state.restoreModalRead = () => {
+					fs.readFile = origReadFile;
+				};
+				fs.readFile = (async (...args: Parameters<typeof origReadFile>) => {
+					if (!state.modalSavePaused && String(args[0]) === targetChapter) {
+						state.modalSavePaused = true;
+						await gate;
+					}
+					return origReadFile(...args);
+				}) as typeof fs.readFile;
+			},
+			join(bookA, chapter2),
+		);
+
+		await tabs.getByRole('button', { name: '关闭标签 雾港', exact: true }).click();
+		await expect.poll(() => app!.evaluate(() => (globalThis as { modalSavePaused?: boolean }).modalSavePaused)).toBe(true);
+
+		await expect(pageA.locator('.icloud-saving-backdrop')).toHaveText('正在保存…');
+		await expect(newLore).toBeVisible();
+		await pageA.keyboard.type('不应落入弹窗');
+		await expect(nameInput).toHaveValue('雾港守灯人');
+
+		// Inject external disk conflict and release save -> close cancels, overlay clears, and the dialog draft stays intact.
+		await writeFile(join(bookA, chapter2), originalChap2 + '磁盘冲突版本。');
+		await app.evaluate(() => {
+			const state = globalThis as { releaseModalSave?: () => void; restoreModalRead?: () => void };
+			state.restoreModalRead?.();
+			state.releaseModalSave?.();
+		});
+
+		await expect(pageA.locator('.icloud-saving-backdrop')).toHaveCount(0);
+		await expect(newLore).toBeVisible();
+		await expect(nameInput).toHaveValue('雾港守灯人');
+		expect(await tabTitles(tabs)).toEqual(['雾港', '旧稿']);
+
+		// Dismiss dialog and resolve conflict so the app exits cleanly.
+		await newLore.getByRole('button', { name: '取消', exact: true }).click();
+		await expect(pageA.getByRole('button', { name: '留我的', exact: true })).toBeVisible();
+		await pageA.getByRole('button', { name: '留我的', exact: true }).click();
+		await expect.poll(() => readFile(join(bookA, chapter2), 'utf8')).toBe(originalChap2 + '弹窗草稿前的未存字。');
+	} finally {
+		if (app) {
+			await app
+				.evaluate(() => {
+					const state = globalThis as { releaseModalSave?: () => void; restoreModalRead?: () => void };
+					state.restoreModalRead?.();
+					state.releaseModalSave?.();
+				})
+				.catch(() => {});
+			await app.close();
+			await exited;
+		}
+		await rm(root, { recursive: true, force: true });
+	}
+});

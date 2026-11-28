@@ -6,6 +6,7 @@ import { DocumentModel } from '../renderer/editor/document';
 import { DocumentSession, endActiveComposition, type useDocuments } from '../renderer/editor/useDocuments';
 import type { EditorHandle } from '../renderer/editor/Editor';
 import { commands } from '../renderer/shell/commands';
+import { ModalGeneration } from '../renderer/shell/modalGeneration';
 function document(save: AppAPI['book']['save']) {
 	return new DocumentModel('chapter.md', '原文', { book: { save } } as AppAPI);
 }
@@ -563,4 +564,186 @@ test('external deletes auto-close clean tabs, preserve dirty edits in missing co
 	} finally {
 		session.dispose();
 	}
+});
+
+test('missing-file conflict makes keep-mine and discard-and-close mutually exclusive and recovers if forced save fails', async () => {
+	const files: Record<string, string> = { 'ch.md': 'old' };
+	let enterSave!: () => void;
+	const entered = new Promise<void>((resolve) => {
+		enterSave = resolve;
+	});
+	let releaseSave!: () => void;
+	const release = new Promise<void>((resolve) => {
+		releaseSave = resolve;
+	});
+	let failNext = false;
+	let saveCalls = 0;
+	const { session } = createSessionHarness(files, async (path, text) => {
+		saveCalls++;
+		if (saveCalls === 1) {
+			enterSave();
+			await release;
+		}
+		if (failNext) {
+			throw new Error('disk full');
+		}
+		files[path] = text;
+		return { saved: true };
+	});
+	try {
+		await session.open('ch.md');
+		const doc = session.documents.current.get('ch.md')!;
+		doc.edit('keep');
+		delete files['ch.md'];
+		session.external({ path: 'ch.md', text: '', missing: true });
+
+		// Start keep-mine forced save: discard-and-close must be rejected while forced save is in flight.
+		const saving = doc.save(true);
+		await entered;
+		assert.equal(doc.resolvingConflict, true);
+		session.closeRemoved('ch.md');
+		assert.equal(session.sessionRef.current.tabs.length, 1);
+		assert.equal(session.documents.current.has('ch.md'), true);
+
+		releaseSave();
+		await saving;
+		assert.equal(doc.resolvingConflict, false);
+		assert.equal(session.sessionRef.current.tabs.length, 1);
+		assert.equal(files['ch.md'], 'keep');
+
+		// If forced save fails, resolvingConflict resets and discard-and-close becomes usable again; disposed doc never writes.
+		doc.edit('retry');
+		delete files['ch.md'];
+		session.external({ path: 'ch.md', text: '', missing: true });
+		failNext = true;
+		await doc.save(true);
+		assert.equal(doc.resolvingConflict, false);
+		assert.equal(doc.conflictMissing, true);
+		assert.equal(doc.error, 'disk full');
+
+		failNext = false;
+		session.closeRemoved('ch.md');
+		assert.equal(session.sessionRef.current.tabs.length, 0);
+		const callsAfterDiscard = saveCalls;
+		await doc.save(true);
+		assert.equal(saveCalls, callsAfterDiscard);
+		assert.equal(files['ch.md'], undefined);
+	} finally {
+		session.dispose();
+	}
+});
+
+test('DocumentSession.restore preserves transiently unreadable tabs and cursors while removing confirmed missing tabs', async () => {
+	const writes: SessionState[] = [];
+	const errors: string[] = [];
+	let unreadable = true;
+	const files: Record<string, string> = { '正文/ok.md': '正常章节' };
+	const api = {
+		book: {
+			read: async (path: string) => {
+				if (path === '正文/temp-err.md') {
+					if (unreadable) {
+						throw new Error('temporarily unreadable');
+					}
+					return { path, text: '恢复可读' };
+				}
+				return Object.prototype.hasOwnProperty.call(files, path) ? { path, text: files[path] } : { path, text: '', missing: true };
+			},
+			save: async () => ({ saved: true }),
+		},
+		reports: { get: async () => '' },
+		window: {
+			saveSession: async (next: SessionState) => {
+				writes.push(next);
+			},
+			flushed: () => {},
+			close: () => {},
+		},
+	} as unknown as AppAPI;
+
+	// 1. All tabs transiently unreadable: no session write should wipe windows.json.
+	const onlyErrored = new DocumentSession(api, {
+		onSession: () => {},
+		onPanes: () => {},
+		onError: (err) => errors.push(err),
+	});
+	try {
+		await onlyErrored.restore({ tabs: [{ path: '正文/temp-err.md', anchor: 2, head: 2 }], active: '正文/temp-err.md' });
+		await new Promise((resolve) => setTimeout(resolve, 550));
+		assert.equal(writes.length, 0);
+		assert.equal(onlyErrored.sessionRef.current.tabs.length, 0);
+		assert.equal(errors.at(-1), 'temporarily unreadable');
+
+		// Even when blur/saveAll flushes the session, the preserved tab and cursor stay intact.
+		onlyErrored.blur();
+		assert.deepEqual(writes, [{ tabs: [{ path: '正文/temp-err.md', anchor: 2, head: 2 }], active: '正文/temp-err.md' }]);
+	} finally {
+		onlyErrored.dispose();
+	}
+
+	// 2. Mixed session: missing tab is cleaned up while transiently unreadable tab and cursor remain preserved across edits.
+	writes.splice(0);
+	const mixed = new DocumentSession(api, {
+		onSession: () => {},
+		onPanes: () => {},
+		onError: () => {},
+	});
+	try {
+		await mixed.restore({
+			tabs: [
+				{ path: '正文/temp-err.md', anchor: 2, head: 2 },
+				{ path: '正文/ok.md', anchor: 1, head: 1 },
+				{ path: '正文/deleted.md', anchor: 3, head: 3 },
+			],
+			active: '正文/temp-err.md',
+		});
+		assert.deepEqual(
+			mixed.sessionRef.current.tabs.map((tab) => tab.path),
+			['正文/ok.md'],
+		);
+		mixed.cursor('正文/ok.md', 4, 4);
+		mixed.blur();
+		assert.deepEqual(writes.at(-1), {
+			tabs: [
+				{ path: '正文/temp-err.md', anchor: 2, head: 2 },
+				{ path: '正文/ok.md', anchor: 4, head: 4 },
+			],
+			active: '正文/temp-err.md',
+		});
+
+		// Once the file becomes readable again and the user opens it, it joins live tabs without duplication.
+		unreadable = false;
+		await mixed.open('正文/temp-err.md');
+		mixed.blur();
+		const lastWrite: SessionState | undefined = writes[writes.length - 1];
+		assert.deepEqual(
+			lastWrite?.tabs.map((tab) => tab.path),
+			['正文/ok.md', '正文/temp-err.md'],
+		);
+		assert.equal(lastWrite?.active, '正文/temp-err.md');
+	} finally {
+		mixed.dispose();
+	}
+});
+
+test('ModalGeneration invalidates late async diff callbacks when the user switches or closes the modal', () => {
+	const gate = new ModalGeneration();
+	const firstDiff = gate.begin();
+	assert.notEqual(firstDiff, undefined);
+	assert.equal(gate.pending, true);
+	// Duplicate concurrent diff request is ignored while one is pending.
+	assert.equal(gate.begin(), undefined);
+
+	// User switches from SnapshotHistory to RevertConfirm: invalidates the in-flight diff request.
+	gate.invalidate();
+	assert.equal(gate.pending, false);
+	assert.equal(gate.finish(firstDiff!), false);
+
+	// User closes RevertConfirm, returns to SnapshotHistory, and starts a second diff request while first was late.
+	const secondDiff = gate.begin();
+	assert.notEqual(secondDiff, undefined);
+	assert.equal(gate.finish(firstDiff!), false);
+	assert.equal(gate.pending, true);
+	assert.equal(gate.finish(secondDiff!), true);
+	assert.equal(gate.pending, false);
 });

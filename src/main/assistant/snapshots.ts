@@ -252,7 +252,7 @@ export class BookSnapshots {
 		};
 	}
 
-	async revert(root: string, id: number): Promise<BookRevertOutcome> {
+	async revert(root: string, id: number, afterRevert?: (outcome: BookRevertOutcome) => Promise<void>): Promise<BookRevertOutcome> {
 		validRecord(id);
 		const realRoot = this.real(root);
 		this.reverting.set(realRoot, (this.reverting.get(realRoot) ?? 0) + 1);
@@ -276,7 +276,11 @@ export class BookSnapshots {
 						return { target, blocked: [], noop: true };
 					}
 					const { record, blocked } = await store.revert(id);
-					return { target, record, blocked, noop: false };
+					const outcome: BookRevertOutcome = { target, record, blocked, noop: false };
+					if (!blocked.length && record?.changes?.length && afterRevert) {
+						await afterRevert(outcome);
+					}
+					return outcome;
 				},
 				() => false,
 			);

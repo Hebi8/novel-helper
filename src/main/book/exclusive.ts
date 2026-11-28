@@ -15,8 +15,9 @@ export interface BookOperationDeps {
 	onLockChanged(): void;
 }
 
-export interface ExclusiveBookOpOptions<T> {
+export interface ExclusiveBookOpOptions<T, R = T> {
 	shouldSchedule?: (result: T) => boolean;
+	afterSnapshot?: (result: T, book: BookIndex) => Promise<R>;
 }
 
 function busyMessage(kind: BookLockKind): string {
@@ -30,13 +31,13 @@ function busyMessage(kind: BookLockKind): string {
 	}
 }
 
-export async function runExclusiveBookOperation<T>(
+export async function runExclusiveBookOperation<T, R = T>(
 	deps: BookOperationDeps,
 	senderId: number,
 	kind: BookLockKind,
 	work: (book: BookIndex) => Promise<T>,
-	options?: ExclusiveBookOpOptions<T>,
-): Promise<T> {
+	options?: ExclusiveBookOpOptions<T, R>,
+): Promise<R> {
 	const book = deps.bookForSender(senderId);
 	if (!book) {
 		throw new Error(zh.missingBook);
@@ -54,7 +55,7 @@ export async function runExclusiveBookOperation<T>(
 		deps.cancelCompletion(String(senderId));
 		await deps.closeBookCompletion(book.root);
 		await deps.drainCompletion(String(senderId));
-		return await deps.writeSnapshot(
+		const result = await deps.writeSnapshot(
 			book.root,
 			async () => {
 				if (deps.isBookBusy(book.root)) {
@@ -64,6 +65,7 @@ export async function runExclusiveBookOperation<T>(
 			},
 			options?.shouldSchedule,
 		);
+		return options?.afterSnapshot ? await options.afterSnapshot(result, book) : (result as unknown as R);
 	} finally {
 		deps.locks.delete(senderId);
 		deps.onLockChanged();

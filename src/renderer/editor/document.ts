@@ -42,6 +42,8 @@ export class DocumentModel {
 		this.compositionDone = undefined;
 	}
 	private saving: Promise<void> = Promise.resolve();
+	private forceSaving = 0;
+	private disposed = false;
 	onChanged: () => void = () => {};
 	constructor(
 		public path: string,
@@ -62,6 +64,9 @@ export class DocumentModel {
 	}
 	get blocksClose(): boolean {
 		return this.dirty || this.conflict !== undefined;
+	}
+	get resolvingConflict(): boolean {
+		return this.forceSaving > 0;
 	}
 	edit(text: string, words?: number): void {
 		if (this.readOnly) {
@@ -87,7 +92,7 @@ export class DocumentModel {
 		}
 		this.error = undefined;
 		if (file.missing) {
-			if (this.dirty || this.composing || this.conflict !== undefined) {
+			if (this.dirty || this.composing || this.conflict !== undefined || this.resolvingConflict) {
 				this.conflict = '';
 				this.conflictMissing = true;
 				this.publish();
@@ -107,46 +112,68 @@ export class DocumentModel {
 		return 'reload';
 	}
 	save(force = false): Promise<void> {
-		if (this.readOnly) {
+		if (this.readOnly || this.disposed) {
 			return Promise.resolve();
 		}
-		if (this.composing) {
-			return this.compositionDone!.then(() => this.save(force));
+		if (force && this.forceSaving > 0) {
+			return this.saving;
 		}
-		clearTimeout(this.timer);
-		this.saving = this.saving.then(async () => {
-			if (this.composing) {
-				await this.compositionDone;
-			}
-			if ((!this.dirty && !(force && this.conflict !== undefined)) || (this.conflict !== undefined && !force)) {
-				return;
-			}
-			const text = this.text;
-			const savedWords = this.cachedWords;
-			const revision = this.diskRevision;
-			try {
-				const result = await this.api.book.save(this.path, text, this.base, force);
-				if (result.saved) {
-					this.base = text;
-					this.cachedBaseWords = text === this.text && this.cachedWords !== undefined ? this.cachedWords : savedWords;
-					if (revision === this.diskRevision) {
-						this.conflict = undefined;
-						this.conflictMissing = false;
-					}
-					this.error = undefined;
-				} else {
-					this.conflict = result.disk;
-					this.conflictMissing = Boolean(result.missing);
-				}
-			} catch (error) {
-				this.error = errorMessage(error);
-			}
+		if (force) {
+			this.forceSaving++;
 			this.publish();
-		});
-		return this.saving;
+		}
+		const finishForce = () => {
+			if (force) {
+				this.forceSaving--;
+				this.publish();
+			}
+		};
+		const run = (): Promise<void> => {
+			if (this.disposed) {
+				return Promise.resolve();
+			}
+			if (this.composing) {
+				return this.compositionDone!.then(run);
+			}
+			clearTimeout(this.timer);
+			this.saving = this.saving.then(async () => {
+				if (this.disposed) {
+					return;
+				}
+				if (this.composing) {
+					await this.compositionDone;
+				}
+				if (this.disposed || (!this.dirty && !(force && this.conflict !== undefined)) || (this.conflict !== undefined && !force)) {
+					return;
+				}
+				const text = this.text;
+				const savedWords = this.cachedWords;
+				const revision = this.diskRevision;
+				try {
+					const result = await this.api.book.save(this.path, text, this.base, force);
+					if (result.saved) {
+						this.base = text;
+						this.cachedBaseWords = text === this.text && this.cachedWords !== undefined ? this.cachedWords : savedWords;
+						if (revision === this.diskRevision) {
+							this.conflict = undefined;
+							this.conflictMissing = false;
+						}
+						this.error = undefined;
+					} else {
+						this.conflict = result.disk;
+						this.conflictMissing = Boolean(result.missing);
+					}
+				} catch (error) {
+					this.error = errorMessage(error);
+				}
+				this.publish();
+			});
+			return this.saving;
+		};
+		return run().finally(finishForce);
 	}
 	useDisk(): void {
-		if (this.conflictMissing || this.conflict === undefined) {
+		if (this.resolvingConflict || this.conflictMissing || this.conflict === undefined) {
 			return;
 		}
 		this.text = this.base = this.conflict;
@@ -156,6 +183,7 @@ export class DocumentModel {
 		this.publish();
 	}
 	dispose(): void {
+		this.disposed = true;
 		clearTimeout(this.timer);
 	}
 }

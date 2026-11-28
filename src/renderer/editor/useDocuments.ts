@@ -3,7 +3,7 @@ import type { Rename } from '../../core/library';
 import { errorMessage } from '../../shared/errors';
 import { zh } from '../../shared/strings';
 import { useRef, useState } from 'react';
-import type { AppAPI, DiskFile, SessionState, OpenOptions, ReportKind, WordsSnapshot } from '../../shared/api';
+import type { AppAPI, DiskFile, SessionState, OpenOptions, ReportKind, TabState, WordsSnapshot } from '../../shared/api';
 import type { EditorHandle } from './Editor';
 import { DocumentModel } from './document';
 import { wordCountsAt, type EditorWordCounts } from './prose';
@@ -64,6 +64,8 @@ export class DocumentSession {
 	private pendingOffsets = new Map<string, number>();
 	private opening = new Map<string, Promise<DocumentModel | undefined>>();
 	private closing = new Map<string, Promise<void>>();
+	private preservedTabs: Array<{ tab: TabState; index: number }> = [];
+	private preservedActive?: string;
 	private openIntent = 0;
 	private sessionTimer?: ReturnType<typeof setTimeout>;
 	private serial = 0;
@@ -136,13 +138,34 @@ export class DocumentSession {
 		return pending;
 	};
 
+	private dropPreserved = (path: string): boolean => {
+		const before = this.preservedTabs.length;
+		this.preservedTabs = this.preservedTabs.filter((entry) => entry.tab.path !== path);
+		const droppedActive = this.preservedActive === path;
+		if (droppedActive) {
+			this.preservedActive = undefined;
+		}
+		return this.preservedTabs.length !== before || droppedActive;
+	};
+
+	private persistedSession = (): SessionState => {
+		const current = this.sessionRef.current;
+		const live = current.tabs.filter((tab) => !reportKind(tab.path));
+		const livePaths = new Set(live.map((tab) => tab.path));
+		const tabs = [...live];
+		for (const entry of this.preservedTabs) {
+			if (!livePaths.has(entry.tab.path)) {
+				tabs.splice(Math.min(entry.index, tabs.length), 0, entry.tab);
+			}
+		}
+		const liveActive = current.active && !reportKind(current.active) ? current.active : undefined;
+		const active = this.preservedActive && tabs.some((tab) => tab.path === this.preservedActive) ? this.preservedActive : liveActive;
+		return { tabs, active };
+	};
+
 	private flushSession = () => {
 		clearTimeout(this.sessionTimer);
-		const current = this.sessionRef.current;
-		void this.api.window.saveSession({
-			tabs: current.tabs.filter((tab) => !reportKind(tab.path)),
-			active: current.active && !reportKind(current.active) ? current.active : undefined,
-		});
+		void this.api.window.saveSession(this.persistedSession());
 	};
 
 	private scheduleSession = () => {
@@ -162,6 +185,7 @@ export class DocumentSession {
 
 	select = (path: string) => {
 		this.openIntent++;
+		this.preservedActive = undefined;
 		const split = this.panesRef.current;
 		if (split && split.left !== path && split.right !== path) {
 			this.setSplit(this.sessionRef.current.active === split.right ? { ...split, right: path } : { ...split, left: path });
@@ -187,9 +211,13 @@ export class DocumentSession {
 			return;
 		}
 		if (!model) {
+			if (this.dropPreserved(path)) {
+				this.scheduleSession();
+			}
 			this.callbacks.onError(zh.fileMissing);
 			return;
 		}
+		this.dropPreserved(path);
 		this.callbacks.onError('');
 		const previousActive = this.sessionRef.current.active;
 		if (previousActive) {
@@ -200,6 +228,9 @@ export class DocumentSession {
 		}
 		const latest = this.sessionRef.current;
 		const isLatestIntent = intent === this.openIntent;
+		if (isLatestIntent) {
+			this.preservedActive = undefined;
+		}
 		const liveTabs = latest.tabs.filter((tab) => this.documents.current.has(tab.path));
 		if (isLatestIntent) {
 			if (options.beside && latest.active && latest.active !== path && this.documents.current.has(latest.active)) {
@@ -280,8 +311,15 @@ export class DocumentSession {
 	closeRemoved = (path: string) => {
 		const model = this.documents.current.get(path);
 		if (!model) {
+			if (this.dropPreserved(path)) {
+				this.scheduleSession();
+			}
 			return;
 		}
+		if (model.resolvingConflict) {
+			return;
+		}
+		this.dropPreserved(path);
 		const current = this.sessionRef.current;
 		const index = current.tabs.findIndex((tab) => tab.path === path);
 		const tabs = current.tabs.filter((tab) => tab.path !== path);
@@ -327,17 +365,33 @@ export class DocumentSession {
 	};
 
 	restore = async (value: SessionState) => {
-		const loaded = await Promise.all(
+		const results = await Promise.all(
 			value.tabs.map(async (tab) => {
 				try {
-					return (await this.load(tab.path)) ? tab : undefined;
+					return (await this.load(tab.path)) ? ({ status: 'loaded', tab } as const) : ({ status: 'missing', tab } as const);
 				} catch (error) {
 					this.callbacks.onError(errorMessage(error));
-					return undefined;
+					return { status: 'error', tab } as const;
 				}
 			}),
 		);
-		const tabs = loaded.filter((tab): tab is SessionState['tabs'][number] => tab !== undefined && this.documents.current.has(tab.path));
+		const tabs: TabState[] = [];
+		const preserved: Array<{ tab: TabState; index: number }> = [];
+		let hasMissing = false;
+		let keptIndex = 0;
+		for (const result of results) {
+			if (result.status === 'loaded' && this.documents.current.has(result.tab.path)) {
+				tabs.push(result.tab);
+				keptIndex++;
+			} else if (result.status === 'error') {
+				preserved.push({ tab: result.tab, index: keptIndex });
+				keptIndex++;
+			} else {
+				hasMissing = true;
+			}
+		}
+		this.preservedTabs = preserved;
+		this.preservedActive = value.active && preserved.some((entry) => entry.tab.path === value.active) ? value.active : undefined;
 		const restored = { tabs, active: tabs.some((tab) => tab.path === value.active) ? value.active : tabs[0]?.path };
 		if (
 			this.panesRef.current &&
@@ -348,14 +402,22 @@ export class DocumentSession {
 		}
 		this.sessionRef.current = restored;
 		this.callbacks.onSession(restored);
-		if (tabs.length !== value.tabs.length || restored.active !== value.active) {
+		const persisted = this.persistedSession();
+		const previousActive = value.active && !reportKind(value.active) ? value.active : undefined;
+		if (hasMissing || persisted.active !== previousActive) {
 			this.scheduleSession();
 		}
 	};
 
 	external = (file: DiskFile) => {
 		const model = this.documents.current.get(file.path);
-		const outcome = model?.external(file);
+		if (!model) {
+			if (file.missing && this.dropPreserved(file.path)) {
+				this.scheduleSession();
+			}
+			return;
+		}
+		const outcome = model.external(file);
 		if (outcome === 'reload') {
 			this.handles.current.get(file.path)?.reload();
 		} else if (outcome === 'close') {
@@ -468,6 +530,13 @@ export class DocumentSession {
 		}
 		if (this.cursorRef.path) {
 			this.cursorRef = { ...this.cursorRef, path: move(this.cursorRef.path) };
+		}
+		this.preservedTabs = this.preservedTabs.map((entry) => ({
+			...entry,
+			tab: { ...entry.tab, path: move(entry.tab.path) },
+		}));
+		if (this.preservedActive) {
+			this.preservedActive = move(this.preservedActive);
 		}
 		this.persist({ tabs: current.tabs.map((tab) => ({ ...tab, path: move(tab.path) })), active: current.active && move(current.active) });
 	};

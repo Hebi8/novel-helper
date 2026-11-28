@@ -6,7 +6,7 @@ import type { BookIndex } from '../book/indexer';
 import { channels as c } from '../../shared/api';
 import type { EditorContext } from '../../core/assistantBrief';
 import type { SnapshotRecord } from '../../core/snapshot';
-import { AssistantService, recordRevertToDisk } from './service';
+import { AssistantService, defaultSnapshotLookup, recordRevertToDisk, shouldRecordRevert, type SnapshotRecordLookup } from './service';
 import { bookNames } from '../book/names';
 import { prepareAgentEnvironment } from './environment';
 import { assistantTurnEnded } from './events';
@@ -19,22 +19,27 @@ export function isAssistantBusy(root: string): boolean {
 export function notifyAssistantSettingsChanged(): void {
 	void services.each((service) => service.refreshOptions());
 }
+export function runAssistantRevert<T>(root: string, work: () => Promise<T>): Promise<T> {
+	return services.runRevert(root, work);
+}
 export async function notifyAssistantRevert(
 	userData: string,
 	book: BookIndex,
 	target: SnapshotRecord,
 	record: SnapshotRecord,
+	lookup: SnapshotRecordLookup = defaultSnapshotLookup(userData, book.root),
 ): Promise<void> {
 	const existing = services.existing(book.root);
 	if (existing) {
-		const assistant = await existing;
-		const isTurnRevert = target.kind === 'turn' || (target.kind === 'revert' && target.target !== undefined);
-		if (assistant.hasConversation() || isTurnRevert) {
-			await assistant.recordRevert(target, record);
+		const assistant = await existing.catch(() => undefined);
+		if (assistant) {
+			if (await shouldRecordRevert(assistant.hasConversation(), target, lookup)) {
+				await assistant.recordRevert(target, record);
+			}
+			return;
 		}
-		return;
 	}
-	await recordRevertToDisk(userData, book.root, target, record, bookNames(book).language);
+	await recordRevertToDisk(userData, book.root, target, record, bookNames(book).language, lookup);
 }
 export function registerAssistant(ctx: MainContext): void {
 	const userData = app.getPath('userData');
