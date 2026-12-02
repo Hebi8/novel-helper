@@ -2625,10 +2625,10 @@ select:focus-visible {
 		padding-left: 18px;
 		padding-right: 18px;
 	}
-	.settings-window {
+	.mobile-settings-modal .settings-window {
 		flex-direction: column;
 	}
-	.settings-side {
+	.mobile-settings-modal .settings-side {
 		width: 100%;
 		flex-direction: row;
 		align-items: center;
@@ -2640,35 +2640,35 @@ select:focus-visible {
 		gap: 4px;
 		scrollbar-width: none;
 	}
-	.settings-side::-webkit-scrollbar {
+	.mobile-settings-modal .settings-side::-webkit-scrollbar {
 		display: none;
 	}
-	.settings-nav-item {
+	.mobile-settings-modal .settings-nav-item {
 		width: auto;
 		flex-shrink: 0;
 		white-space: nowrap;
 		padding: 6px 10px;
 	}
-	.settings-pane {
+	.mobile-settings-modal .settings-pane {
 		padding: 16px 14px 28px;
 	}
-	.settings-item,
-	.settings-item-stack > .settings-item {
+	.mobile-settings-modal .settings-item,
+	.mobile-settings-modal .settings-item-stack > .settings-item {
 		flex-wrap: wrap;
 		gap: 8px;
 		padding: 10px 12px;
 	}
-	.settings-slider-wrap {
+	.mobile-settings-modal .settings-slider-wrap {
 		max-width: 100%;
 	}
-	.settings-slider {
+	.mobile-settings-modal .settings-slider {
 		width: 108px;
 	}
-	.settings-text-input,
-	.settings-select {
+	.mobile-settings-modal .settings-text-input,
+	.mobile-settings-modal .settings-select {
 		max-width: 100%;
 	}
-	.settings-preview {
+	.mobile-settings-modal .settings-preview {
 		padding: 12px 14px;
 	}
 	.quick-open,
