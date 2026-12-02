@@ -5,7 +5,7 @@
 import { editorContextBlock, revertNote, workspaceBrief, type EditorContext } from './assistantBrief';
 import { comparePaths } from './naturalSort';
 import type { StoryNames } from './scaffold';
-import { MAX_FILE_BYTES, skipsFolder, titleOf, type Change, type Manifest, type SnapshotRecord } from './snapshot';
+import { MAX_FILE_BYTES, skipsFolder, titleOf, type Change, type SnapshotRecord } from './snapshot';
 import { leadsOut } from './story';
 import { Transcript, type AskOption, type Item } from './transcript';
 import { assistantUsageKey, costOf, ratesFor, type Usage } from './usage';
@@ -19,6 +19,7 @@ import {
 } from '../llm/agent';
 import { PROVIDERS, type ProviderId } from '../llm/providers';
 import type { HttpStreamTransport } from '../llm/transport';
+import { sha256Hex, sha256Text } from '../mobile/utils';
 import type { AssistantAPI, AssistantEvent, AssistantOption, AssistantOptionValue, AssistantState } from '../shared/assistant';
 import type { Settings } from '../shared/defaults';
 import { assistantMessages as m, zh } from '../shared/strings';
@@ -37,6 +38,15 @@ export interface BookHostStat {
 	isSymbolicLink: boolean;
 }
 
+export interface BookHostWriteOptions {
+	exclusive?: boolean;
+	expectedSha256?: string;
+}
+
+export interface BookHostTrashOptions {
+	expectedSha256?: string;
+}
+
 export interface BookHostAdapter {
 	names(): Promise<StoryNames>;
 	settings(): Settings;
@@ -50,9 +60,9 @@ export interface BookHostAdapter {
 	stat(path: string): Promise<BookHostStat>;
 	readdir(path: string): Promise<BookHostEntry[]>;
 	readBytes(path: string): Promise<Uint8Array | undefined>;
-	writeTextAtomic(path: string, text: string): Promise<void>;
+	writeTextAtomic(path: string, text: string, options?: BookHostWriteOptions): Promise<void>;
 	moveExclusive(fromPath: string, toPath: string): Promise<void>;
-	trash(path: string): Promise<void>;
+	trash(path: string, options?: BookHostTrashOptions): Promise<void>;
 
 	beforeTurn?<T>(work: () => Promise<T>): Promise<T>;
 	beginTurnSnapshot(title: string): Promise<SnapshotRecord>;
@@ -807,12 +817,7 @@ export class ApiAssistant implements AssistantAPI {
 		return results.sort(comparePaths);
 	}
 
-	private assertExistingFileBacked(
-		rel: string,
-		st: BookHostStat,
-		baselineFiles: Readonly<Manifest>,
-		turnCreated: ReadonlySet<string>,
-	): void {
+	private assertExistingFileBacked(rel: string, st: BookHostStat, trackedHashes: ReadonlyMap<string, string>): void {
 		if (!st.exists) {
 			return;
 		}
@@ -825,7 +830,7 @@ export class ApiAssistant implements AssistantAPI {
 		if (!st.isFile) {
 			throw new Error(`${rel} is not a regular file.`);
 		}
-		if (!(rel in baselineFiles) && !turnCreated.has(rel)) {
+		if (!trackedHashes.has(rel)) {
 			throw new Error(
 				`Cannot modify ${rel}: existing file is not backed up in the turn snapshot (exceeds 5 MiB limit or binary/untracked).`,
 			);
@@ -835,8 +840,7 @@ export class ApiAssistant implements AssistantAPI {
 	private async executeTool(
 		call: AgentToolCall,
 		signal: AbortSignal,
-		baselineFiles: Readonly<Manifest>,
-		turnCreated: Set<string>,
+		trackedHashes: Map<string, string>,
 	): Promise<{ content: string; isError?: boolean; mutatedPaths: string[] }> {
 		if (call.parseError) {
 			return { content: `Invalid tool arguments JSON: ${call.parseError}`, isError: true, mutatedPaths: [] };
@@ -951,26 +955,35 @@ export class ApiAssistant implements AssistantAPI {
 					const rel = normalizeBookRelPath(rawPath, false);
 					await this.ensureNoSymlinkInPath(rel);
 					const st = await this.adapter.stat(rel);
-					this.assertExistingFileBacked(rel, st, baselineFiles, turnCreated);
+					this.assertExistingFileBacked(rel, st, trackedHashes);
 					await this.ensureWriteAllowed(`write_file ${rel}`, [rel], signal);
 
 					const incoming = parseLineEndings(content);
-					const existingBytes = await this.adapter.readBytes(rel);
+					const expectedHash = trackedHashes.get(rel);
 					let targetEnding: LineEnding = incoming.lineEnding;
-					if (existingBytes !== undefined) {
-						if ((!(rel in baselineFiles) && !turnCreated.has(rel)) || existingBytes.byteLength > MAX_FILE_BYTES) {
+					if (expectedHash !== undefined) {
+						const existingBytes = await this.adapter.readBytes(rel);
+						if (existingBytes === undefined) {
+							throw new Error(`ECONFLICT: ${rel} was removed externally during this turn.`);
+						}
+						if (existingBytes.byteLength > MAX_FILE_BYTES) {
 							throw new Error(
 								`Cannot modify ${rel}: existing file is not backed up in the turn snapshot (exceeds 5 MiB limit or binary/untracked).`,
 							);
+						}
+						if (sha256Hex(existingBytes) !== expectedHash) {
+							throw new Error(`ECONFLICT: ${rel} was modified externally during this turn.`);
 						}
 						const existingRaw = decodeUtf8Strict(existingBytes);
 						targetEnding = parseLineEndings(existingRaw).lineEnding;
 					}
 					const outText = incoming.text.replaceAll('\n', targetEnding);
-					await this.adapter.writeTextAtomic(rel, outText);
-					if (!(rel in baselineFiles)) {
-						turnCreated.add(rel);
-					}
+					await this.adapter.writeTextAtomic(
+						rel,
+						outText,
+						expectedHash !== undefined ? { expectedSha256: expectedHash } : { exclusive: true },
+					);
+					trackedHashes.set(rel, sha256Text(outText));
 					return { content: `Wrote ${rel} (${incoming.text.length} chars).`, mutatedPaths: [rel] };
 				}
 
@@ -988,7 +1001,8 @@ export class ApiAssistant implements AssistantAPI {
 					if (!st.exists) {
 						return { content: m.fileMissing, isError: true, mutatedPaths: [] };
 					}
-					this.assertExistingFileBacked(rel, st, baselineFiles, turnCreated);
+					this.assertExistingFileBacked(rel, st, trackedHashes);
+					const expectedHash = trackedHashes.get(rel)!;
 					await this.ensureWriteAllowed(`edit_file ${rel}`, [rel], signal);
 
 					const existingBytes = await this.adapter.readBytes(rel);
@@ -999,6 +1013,9 @@ export class ApiAssistant implements AssistantAPI {
 						throw new Error(
 							`Cannot modify ${rel}: existing file is not backed up in the turn snapshot (exceeds 5 MiB limit or binary/untracked).`,
 						);
+					}
+					if (sha256Hex(existingBytes) !== expectedHash) {
+						throw new Error(`ECONFLICT: ${rel} was modified externally during this turn.`);
 					}
 					const existingRaw = decodeUtf8Strict(existingBytes);
 					const doc = parseLineEndings(existingRaw);
@@ -1031,7 +1048,9 @@ export class ApiAssistant implements AssistantAPI {
 								const at = doc.text.indexOf(normalizedOld);
 								return doc.text.slice(0, at) + normalizedNew + doc.text.slice(at + normalizedOld.length);
 							})();
-					await this.adapter.writeTextAtomic(rel, updated.replaceAll('\n', doc.lineEnding));
+					const outText = updated.replaceAll('\n', doc.lineEnding);
+					await this.adapter.writeTextAtomic(rel, outText, { expectedSha256: expectedHash });
+					trackedHashes.set(rel, sha256Text(outText));
 					return { content: `Edited ${rel} (${replaceAll ? count : 1} replacement${count > 1 && replaceAll ? 's' : ''}).`, mutatedPaths: [rel] };
 				}
 
@@ -1046,16 +1065,17 @@ export class ApiAssistant implements AssistantAPI {
 					if (!fromSt.exists) {
 						return { content: m.fileMissing, isError: true, mutatedPaths: [] };
 					}
-					this.assertExistingFileBacked(from, fromSt, baselineFiles, turnCreated);
+					this.assertExistingFileBacked(from, fromSt, trackedHashes);
 					const toSt = await this.adapter.stat(to);
 					if (toSt.exists) {
 						return { content: zh.fileExists, isError: true, mutatedPaths: [] };
 					}
 					await this.ensureWriteAllowed(`move_file ${from} → ${to}`, [from, to], signal);
+					const movedHash = trackedHashes.get(from);
 					await this.adapter.moveExclusive(from, to);
-					turnCreated.delete(from);
-					if (!(to in baselineFiles)) {
-						turnCreated.add(to);
+					trackedHashes.delete(from);
+					if (movedHash !== undefined) {
+						trackedHashes.set(to, movedHash);
 					}
 					return { content: `Moved ${from} → ${to}.`, mutatedPaths: [from, to] };
 				}
@@ -1068,10 +1088,11 @@ export class ApiAssistant implements AssistantAPI {
 					if (!st.exists) {
 						return { content: m.fileMissing, isError: true, mutatedPaths: [] };
 					}
-					this.assertExistingFileBacked(rel, st, baselineFiles, turnCreated);
+					this.assertExistingFileBacked(rel, st, trackedHashes);
+					const expectedHash = trackedHashes.get(rel)!;
 					await this.ensureWriteAllowed(`trash_file ${rel}`, [rel], signal);
-					await this.adapter.trash(rel);
-					turnCreated.delete(rel);
+					await this.adapter.trash(rel, { expectedSha256: expectedHash });
+					trackedHashes.delete(rel);
 					return { content: `Moved ${rel} to trash.`, mutatedPaths: [rel] };
 				}
 
@@ -1171,7 +1192,7 @@ export class ApiAssistant implements AssistantAPI {
 		const turnUsage: Usage = {};
 		let anyUsage = false;
 		const mutatedPaths = new Set<string>();
-		const turnCreatedPaths = new Set<string>();
+		const trackedHashes = new Map<string, string>(Object.entries(record.files));
 
 		try {
 			for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
@@ -1241,10 +1262,29 @@ export class ApiAssistant implements AssistantAPI {
 					break;
 				}
 
-				this.messages.push(step.message);
+				const willRunTools = step.stopReason === 'tool_use' && step.message.toolCalls.length > 0;
+				const filteredAnthropicBlocks = step.message.anthropicBlocks?.filter((block) => block.kind !== 'tool_use');
+				const assistantMessage: Extract<AgentMessage, { role: 'assistant' }> = willRunTools
+					? step.message
+					: {
+							...step.message,
+							toolCalls: [],
+							...(step.message.anthropicBlocks
+								? { anthropicBlocks: filteredAnthropicBlocks?.length ? filteredAnthropicBlocks : undefined }
+								: {}),
+						};
+				if (
+					willRunTools ||
+					assistantMessage.text ||
+					assistantMessage.thinking ||
+					assistantMessage.thinkingBlocks?.length ||
+					assistantMessage.anthropicBlocks?.length
+				) {
+					this.messages.push(assistantMessage);
+				}
 				stop = step.stopReason;
 
-				if (!step.message.toolCalls.length || step.stopReason !== 'tool_use') {
+				if (!willRunTools) {
 					break;
 				}
 
@@ -1268,7 +1308,7 @@ export class ApiAssistant implements AssistantAPI {
 							this.show(startIdx);
 						}
 
-						const outcome = await this.executeTool(call, abort.signal, record.files, turnCreatedPaths);
+						const outcome = await this.executeTool(call, abort.signal, trackedHashes);
 						outcome.mutatedPaths.forEach((p) => mutatedPaths.add(p));
 						const cancelledDuringTool = this.stopped || this.disposed || abort.signal.aborted;
 						if (!cancelledDuringTool) {

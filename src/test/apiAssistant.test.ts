@@ -110,18 +110,22 @@ async function createHarness(options: {
 			const res = await bridge.fsReadFile(abs(rel));
 			return res.exists && res.base64 !== undefined ? base64ToBytes(res.base64) : undefined;
 		},
-		async writeTextAtomic(rel, text): Promise<void> {
+		async writeTextAtomic(rel, text, writeOpts): Promise<void> {
 			const target = abs(rel);
 			await bridge.fsMkdir(dirnamePath(target), true);
-			await bridge.fsWriteFileAtomic(target, { utf8: text });
+			await bridge.fsWriteFileAtomic(target, {
+				utf8: text,
+				...(writeOpts?.exclusive ? { exclusive: true } : {}),
+				...(writeOpts?.expectedSha256 !== undefined ? { expectedSha256: writeOpts.expectedSha256 } : {}),
+			});
 		},
 		async moveExclusive(fromPath, toPath): Promise<void> {
 			const target = abs(toPath);
 			await bridge.fsMkdir(dirnamePath(target), true);
 			await bridge.fsRenameExclusive(abs(fromPath), target);
 		},
-		async trash(rel): Promise<void> {
-			await bridge.fsTrash(abs(rel));
+		async trash(rel, trashOpts): Promise<void> {
+			await bridge.fsTrash(abs(rel), trashOpts);
 		},
 		async beginTurnSnapshot(title): Promise<SnapshotRecord> {
 			return snapshots.begin({ kind: 'turn', title });
@@ -305,9 +309,10 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 
 		assert.equal(server.received.length, 3);
 
-		// Verify system prompt cache_control, thinking budget, and <editor-context> on round 1.
+		// Verify system prompt cache_control, adaptive thinking + effort on Claude 5.5, and <editor-context> on round 1.
 		const req1 = server.received[0].body;
-		assert.deepEqual(req1.thinking, { type: 'enabled', budget_tokens: 2048 });
+		assert.deepEqual(req1.thinking, { type: 'adaptive' });
+		assert.deepEqual(req1.output_config, { effort: 'low' });
 		const sys = req1.system as Array<{ text: string; cache_control?: { type: string } }>;
 		assert.ok(sys[0].text.includes('正文'));
 		assert.deepEqual(sys[0].cache_control, { type: 'ephemeral' });
@@ -774,8 +779,8 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 		assert.deepEqual(repaired, [{ role: 'user', text: 'u1' }]);
 	});
 
-	test('Anthropic preserves empty-text signed thinking & redacted_thinking in order, guards Haiku thinking, and ensures max_tokens > budget_tokens', async () => {
-		// 1. Haiku thinking guard: never sends thinking.budget_tokens.
+	test('Anthropic uses adaptive thinking + effort on Claude 4.6+/5.x, legacy budget_tokens on Claude 4.5, and preserves signed/redacted thinking order', async () => {
+		// 1. Modern Claude 5.5 (Haiku & Sonnet) use adaptive thinking + output_config.effort (never budget_tokens).
 		const haikuReq = buildAgentHttpRequest({
 			provider: 'anthropic',
 			protocol: 'anthropic',
@@ -787,11 +792,24 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 			tools: [],
 			thoughtLevel: 'high',
 		});
-		assert.equal((haikuReq.body.thinking as { budget_tokens?: unknown } | undefined)?.budget_tokens, undefined);
-		assert.notEqual((haikuReq.body.thinking as { type?: unknown } | undefined)?.type, 'enabled');
+		assert.deepEqual(haikuReq.body.thinking, { type: 'adaptive' });
+		assert.deepEqual(haikuReq.body.output_config, { effort: 'high' });
 
-		// 2. Sonnet/Opus with thinking enabled enforces max_tokens > budget_tokens even if maxTokens is small.
-		const sonnetReq = buildAgentHttpRequest({
+		const haikuOffReq = buildAgentHttpRequest({
+			provider: 'anthropic',
+			protocol: 'anthropic',
+			baseUrl: 'https://api.anthropic.com',
+			apiKey: 'sk-ant',
+			model: 'claude-haiku-5-5',
+			system: 'sys',
+			messages: [{ role: 'user', text: 'hi' }],
+			tools: [],
+			thoughtLevel: 'off',
+		});
+		assert.deepEqual(haikuOffReq.body.thinking, { type: 'disabled' });
+		assert.equal(haikuOffReq.body.output_config, undefined);
+
+		const sonnet55Req = buildAgentHttpRequest({
 			provider: 'anthropic',
 			protocol: 'anthropic',
 			baseUrl: 'https://api.anthropic.com',
@@ -800,12 +818,29 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 			system: 'sys',
 			messages: [{ role: 'user', text: 'hi' }],
 			tools: [],
+			thoughtLevel: 'medium',
+		});
+		assert.deepEqual(sonnet55Req.body.thinking, { type: 'adaptive' });
+		assert.deepEqual(sonnet55Req.body.output_config, { effort: 'medium' });
+
+		// 2. Legacy Claude 4.5 uses manual budget_tokens and enforces max_tokens > budget_tokens even if maxTokens is small.
+		const sonnet45Req = buildAgentHttpRequest({
+			provider: 'anthropic',
+			protocol: 'anthropic',
+			baseUrl: 'https://api.anthropic.com',
+			apiKey: 'sk-ant',
+			model: 'claude-sonnet-4-5',
+			system: 'sys',
+			messages: [{ role: 'user', text: 'hi' }],
+			tools: [],
 			thoughtLevel: 'high',
 			maxTokens: 1024,
 		});
-		const thinking = sonnetReq.body.thinking as { type: string; budget_tokens: number };
+		const thinking = sonnet45Req.body.thinking as { type: string; budget_tokens: number };
 		assert.equal(thinking.type, 'enabled');
-		assert.ok((sonnetReq.body.max_tokens as number) > thinking.budget_tokens);
+		assert.equal(thinking.budget_tokens, 12288);
+		assert.equal(sonnet45Req.body.output_config, undefined);
+		assert.ok((sonnet45Req.body.max_tokens as number) > thinking.budget_tokens);
 
 		// 3. Round-trip empty-text signed thinking + redacted_thinking in exact original order.
 		let round = 0;
@@ -892,5 +927,122 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 		assert.ok(assistantMsg);
 		const toolCalls = assistantMsg.tool_calls as Array<Record<string, unknown>>;
 		assert.deepEqual(toolCalls[0].extra_content, { google: { thought_signature: 'gem3_sig_xyz' } });
+	});
+
+	test('strips incomplete toolCalls and anthropic tool_use blocks on max_tokens stop so subsequent turns stay valid', async () => {
+		let round = 0;
+		const server = await serve(async (res) => {
+			round++;
+			if (round === 1) {
+				await stream(
+					res,
+					anthropicToolTurn({
+						text: '我准备删除这个文件',
+						tools: [{ id: 'tu_cut', name: 'trash_file', input: { path: '正文/第1章.md' } }],
+						stopReason: 'max_tokens',
+					}),
+				);
+				return;
+			}
+			await stream(res, anthropicToolTurn({ text: '下一轮正常回复。' }));
+		});
+
+		const h = await createHarness({ serverUrl: server.baseUrl });
+		await h.assistant.send('第一轮会触发 max_tokens');
+		// Truncated tool_use must NOT have executed.
+		assert.equal(h.bridge.hasPath(`${h.root}/正文/第1章.md`), true);
+		assert.equal(h.bridge.trashed.length, 0);
+
+		// Follow-up user turn must NOT carry any unpaired tool_use block in history.
+		await h.assistant.send('继续下一轮');
+		assert.equal(server.received.length, 2);
+		const sentMsgs = server.received[1].body.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+		assert.equal(sentMsgs.length, 3);
+		assert.equal(sentMsgs[1].role, 'assistant');
+		assert.equal(
+			sentMsgs[1].content.some((block) => block.type === 'tool_use'),
+			false,
+			'max_tokens assistant message must strip incomplete tool_use blocks',
+		);
+		assert.equal(sentMsgs[1].content[0].type, 'text');
+		assert.equal(sentMsgs[1].content[0].text, '我准备删除这个文件');
+	});
+
+	test('assistant tools enforce expectedSha256 and exclusive creation against mid-turn external modifications while allowing chained edits', async () => {
+		let round = 0;
+		const server = await serve(async (res) => {
+			round++;
+			if (round === 1) {
+				await stream(
+					res,
+					anthropicToolTurn({
+						tools: [
+							// Trigger external sync modifications before mutating these three baseline files.
+							{ id: 'cas1', name: 'edit_file', input: { path: '正文/第1章.md', old_string: '第一段。', new_string: '助手改写。' } },
+							{ id: 'cas2', name: 'write_file', input: { path: '设定/林小满.md', content: '覆盖设定\n' } },
+							{ id: 'cas3', name: 'trash_file', input: { path: '正文/待删.md' } },
+							// New file race: file appears right before exclusive write.
+							{ id: 'cas4', name: 'write_file', input: { path: '正文/竞态新建.md', content: '助手新建\n' } },
+							// Valid chained operations within the same turn: create -> edit -> move -> trash.
+							{ id: 'ok1', name: 'write_file', input: { path: '正文/链式.md', content: '初始行\n' } },
+							{ id: 'ok2', name: 'edit_file', input: { path: '正文/链式.md', old_string: '初始行', new_string: '二改行' } },
+							{ id: 'ok3', name: 'move_file', input: { from_path: '正文/链式.md', to_path: '正文/链式改名.md' } },
+							{ id: 'ok4', name: 'trash_file', input: { path: '正文/链式改名.md' } },
+						],
+					}),
+				);
+				return;
+			}
+			await stream(res, anthropicToolTurn({ text: '已检测冲突并完成安全操作。' }));
+		});
+
+		const h = await createHarness({
+			serverUrl: server.baseUrl,
+			files: {
+				'正文/待删.md': '原始待删内容。\n',
+			},
+		});
+
+		// Inject external modifications AFTER the turn baseline snapshot begins (on first write/edit/trash attempt).
+		const origWrite = h.bridge.fsWriteFileAtomic.bind(h.bridge);
+		const origTrash = h.bridge.fsTrash.bind(h.bridge);
+		let raced = false;
+		h.bridge.fsWriteFileAtomic = async (p, data) => {
+			if (!raced && p.endsWith('正文/第1章.md') && data.expectedSha256) {
+				raced = true;
+				h.bridge.setFile(p, '# 第1章\n\n外部同步先一步修改了第1章。\n');
+				h.bridge.setFile(`${h.root}/设定/林小满.md`, '外部同步修改了林小满。\n');
+				h.bridge.setFile(`${h.root}/正文/待删.md`, '外部同步更新了待删文件。\n');
+			}
+			if (p.endsWith('正文/竞态新建.md') && data.exclusive) {
+				h.bridge.setFile(p, '外部同步先创建了这个文件。\n');
+			}
+			return origWrite(p, data);
+		};
+		h.bridge.fsTrash = async (p, opts) => origTrash(p, opts);
+
+		await h.assistant.send('执行带外部冲突竞态的工具批次');
+
+		const round2Msgs = server.received[1].body.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+		const results = round2Msgs[2].content;
+		assert.equal(results.length, 8);
+		// First 4 tools hit external sync conflicts and failed safely.
+		assert.equal(results[0].is_error, true);
+		assert.equal(results[1].is_error, true);
+		assert.equal(results[2].is_error, true);
+		assert.equal(results[3].is_error, true);
+		// Next 4 chained tools updated tracked hashes cleanly and all succeeded.
+		assert.equal(results[4].is_error, undefined);
+		assert.equal(results[5].is_error, undefined);
+		assert.equal(results[6].is_error, undefined);
+		assert.equal(results[7].is_error, undefined);
+
+		// Externally modified/created files were NEVER overwritten or trashed.
+		assert.equal(h.bridge.getFileText(`${h.root}/正文/第1章.md`), '# 第1章\n\n外部同步先一步修改了第1章。\n');
+		assert.equal(h.bridge.getFileText(`${h.root}/设定/林小满.md`), '外部同步修改了林小满。\n');
+		assert.equal(h.bridge.getFileText(`${h.root}/正文/待删.md`), '外部同步更新了待删文件。\n');
+		assert.equal(h.bridge.getFileText(`${h.root}/正文/竞态新建.md`), '外部同步先创建了这个文件。\n');
+		assert.equal(h.bridge.hasPath(`${h.root}/正文/链式.md`), false);
+		assert.equal(h.bridge.hasPath(`${h.root}/正文/链式改名.md`), false);
 	});
 });

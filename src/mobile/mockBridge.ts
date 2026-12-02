@@ -12,6 +12,7 @@ import type {
 	IosNativeEvent,
 	IosReadResult,
 	IosStatResult,
+	IosTrashOptions,
 	IosWriteData,
 } from './bridgeTypes';
 import { base64ToBytes, bytesToBase64, dirnamePath, joinPath, normalizePosixPath, sha256Hex, utf8ToBytes } from './utils';
@@ -27,6 +28,8 @@ export interface MemoryBridgeOptions {
 	files?: Record<string, string | Uint8Array>;
 	/** Initial directories (useful for empty book folders). */
 	dirs?: string[];
+	/** Initial persisted security-scoped external bookmark roots. */
+	externalBookmarks?: string[];
 	/** Initial appData files (relative path -> string). */
 	appData?: Record<string, string>;
 	/** Initial Keychain secrets. */
@@ -47,6 +50,7 @@ export interface MemoryIosBridge extends IosNativeBridge {
 	readonly trashed: string[];
 	readonly revealed: string[];
 	readonly openedUrls: string[];
+	readonly lifecycleFlushGenerations: Array<number | undefined>;
 	lifecycleFlushCount: number;
 	emitEvent(event: IosNativeEvent): void;
 	setFile(path: string, content: string | Uint8Array): void;
@@ -80,12 +84,13 @@ export function createMemoryIosBridge(options: MemoryBridgeOptions = {}): Memory
 			(entry): entry is [ProviderId, string] => typeof entry[1] === 'string' && entry[1].length > 0,
 		),
 	);
-	const externalBookmarks = new Set<string>();
+	const externalBookmarks = new Set<string>((options.externalBookmarks ?? []).map((p) => normalizePosixPath(p)));
 	const listeners = new Set<(event: IosNativeEvent) => void>();
 	const activeStreams = new Map<string, AbortController>();
 	const trashed: string[] = [];
 	const revealed: string[] = [];
 	const openedUrls: string[] = [];
+	const lifecycleFlushGenerations: Array<number | undefined> = [];
 	let clock = Date.now();
 	const tick = () => ++clock;
 
@@ -201,6 +206,7 @@ export function createMemoryIosBridge(options: MemoryBridgeOptions = {}): Memory
 		trashed,
 		revealed,
 		openedUrls,
+		lifecycleFlushGenerations,
 		lifecycleFlushCount: 0,
 		emitEvent,
 		setFile(path, content) {
@@ -435,10 +441,19 @@ export function createMemoryIosBridge(options: MemoryBridgeOptions = {}): Memory
 			}
 		},
 
-		async fsTrash(path: string): Promise<void> {
+		async fsTrash(path: string, options?: IosTrashOptions): Promise<void> {
 			const norm = normalizePosixPath(path);
-			if (!nodes.has(norm)) {
+			const node = nodes.get(norm);
+			if (!node) {
+				if (options?.expectedSha256 !== undefined) {
+					throw makeError('ECONFLICT', `File changed: ${norm}`);
+				}
 				throw makeError('ENOENT', `Path does not exist: ${norm}`);
+			}
+			if (options?.expectedSha256 !== undefined) {
+				if (node.kind !== 'file' || sha256Hex(node.bytes) !== options.expectedSha256.toLowerCase()) {
+					throw makeError('ECONFLICT', `File changed: ${norm}`);
+				}
 			}
 			const prefix = `${norm}/`;
 			for (const p of [...nodes.keys()]) {
@@ -534,8 +549,9 @@ export function createMemoryIosBridge(options: MemoryBridgeOptions = {}): Memory
 			}
 		},
 
-		async lifecycleFlushComplete(): Promise<void> {
+		async lifecycleFlushComplete(input?: { generation?: number }): Promise<void> {
 			bridge.lifecycleFlushCount++;
+			lifecycleFlushGenerations.push(input?.generation);
 		},
 
 		async openExternalUrl(url: string): Promise<void> {

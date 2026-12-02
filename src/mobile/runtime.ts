@@ -118,10 +118,19 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 	let focusMode = false;
 	let closing = false;
 	let locked = false;
+	interface PendingFlush {
+		id: number;
+		tabId: number;
+		frozen: boolean;
+		promise: Promise<boolean>;
+		resolve: (saved: boolean) => void;
+	}
 	const busyBooks = new Set<string>();
 	const closingTabs = new Set<number>();
 	const openingRoots = new Map<string, Promise<OpenResult>>();
-	let activeFlush: { tabId: number; promise: Promise<boolean>; resolve: (saved: boolean) => void } | undefined;
+	let nextFlushId = 1;
+	let activeFlush: PendingFlush | undefined;
+	const pendingFlushes = new Map<number, PendingFlush>();
 
 	// Event listener registries
 	const tabListeners = new Set<(state: TabBarState) => void>();
@@ -140,7 +149,7 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 	const wordsChangedListeners = new Set<(update: WordsUpdate) => void>();
 	const icloudChangedListeners = new Set<(books: ListedBook[]) => void>();
 	const assistantListeners = new Set<(event: AssistantEvent) => void>();
-	const commandListeners = new Set<(command: MenuCommand) => void>();
+	const commandListeners = new Set<(command: MenuCommand, flushId?: number) => void>();
 	const noticeListeners = new Set<(message: string) => void>();
 
 	const activeTab = (): MobileBookTab => tabs.find((tab) => tab.id === activeId) ?? tabs[0];
@@ -173,8 +182,8 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 		noticeListeners.forEach((listener) => listener(message));
 	};
 
-	const emitCommand = (command: MenuCommand) => {
-		commandListeners.forEach((listener) => listener(command));
+	const emitCommand = (command: MenuCommand, flushId?: number) => {
+		commandListeners.forEach((listener) => listener(command, flushId));
 	};
 
 	const setLocked = (value: boolean) => {
@@ -200,7 +209,7 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 		wordsChangedListeners.forEach((listener) => listener(update));
 	};
 
-	const requestFlush = async (): Promise<boolean> => {
+	const requestFlush = async (options?: { requireFrozen?: boolean }): Promise<boolean> => {
 		if (commandListeners.size === 0) {
 			return true;
 		}
@@ -208,9 +217,11 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 		if (!current || current.kind !== 'book') {
 			return true;
 		}
-		if (activeFlush && activeFlush.tabId === current.id) {
+		const requireFrozen = Boolean(options?.requireFrozen);
+		if (activeFlush && activeFlush.tabId === current.id && (!requireFrozen || activeFlush.frozen)) {
 			return activeFlush.promise;
 		}
+		const id = nextFlushId++;
 		let resolveFn!: (saved: boolean) => void;
 		let settled = false;
 		const tabId = current.id;
@@ -219,7 +230,8 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 				if (!settled) {
 					settled = true;
 					clearTimeout(timer);
-					if (activeFlush?.promise === promise) {
+					pendingFlushes.delete(id);
+					if (activeFlush?.id === id) {
 						activeFlush = undefined;
 					}
 					resolve(saved);
@@ -228,8 +240,10 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 			resolveFn = done;
 			const timer = setTimeout(() => done(false), FLUSH_TIMEOUT_MS);
 		});
-		activeFlush = { tabId, promise, resolve: resolveFn };
-		emitCommand('flush');
+		const entry: PendingFlush = { id, tabId, frozen: requireFrozen, promise, resolve: resolveFn };
+		pendingFlushes.set(id, entry);
+		activeFlush = entry;
+		emitCommand('flush', id);
 		return promise;
 	};
 
@@ -290,13 +304,17 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 				return bridge.fsReaddir(full);
 			},
 			readBytes: async (relPath) => readBridgeBytes(bridge, joinPath(root, relPath)),
-			writeTextAtomic: async (relPath, text) => {
+			writeTextAtomic: async (relPath, text, options) => {
 				const full = joinPath(root, relPath);
 				const parent = dirnamePath(full);
 				if (parent) {
 					await bridge.fsMkdir(parent, true);
 				}
-				await bridge.fsWriteFileAtomic(full, { utf8: text });
+				await bridge.fsWriteFileAtomic(full, {
+					utf8: text,
+					...(options?.exclusive ? { exclusive: true } : {}),
+					...(options?.expectedSha256 !== undefined ? { expectedSha256: options.expectedSha256 } : {}),
+				});
 			},
 			moveExclusive: async (fromPath, toPath) => {
 				const fromFull = joinPath(root, fromPath);
@@ -307,8 +325,8 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 				}
 				await bridge.fsRenameExclusive(fromFull, toFull);
 			},
-			trash: async (relPath) => {
-				await bridge.fsTrash(joinPath(root, relPath));
+			trash: async (relPath, options) => {
+				await bridge.fsTrash(joinPath(root, relPath), options);
 			},
 			beforeTurn: (work) => snapshots.beforeWrite(root, work),
 			beginTurnSnapshot: (title) => snapshots.store(root).begin({ kind: 'turn', title }),
@@ -486,6 +504,13 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 		}
 	};
 
+	const cleanupPreparedTab = async (tab: MobileBookTab, root: string): Promise<void> => {
+		await detachTabResources(tab, false);
+		if (!tabs.some((existing) => existing.root === root)) {
+			await snapshots.close(root, Date.now(), Promise.resolve(true));
+		}
+	};
+
 	const openRootInMode = async (rawRoot: string | undefined, selected = false, openInNewTab = false): Promise<OpenResult> => {
 		let target = rawRoot;
 		if (!target) {
@@ -537,47 +562,109 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 				openResultListeners.forEach((listener) => listener(res));
 				return res;
 			}
+
+			// Prepare the target book (word counts, snapshots baseline, assistant session) BEFORE
+			// freezing & flushing the active tab so zero typing occurs between flush and tab swap.
 			const index = prepared.index!;
-			const current = activeTab();
-			if (current && current.kind === 'book') {
-				const saved = await requestFlush();
-				if (!saved) {
-					index.dispose();
-					emitNotice(zh.assistantSaveFailed);
-					return { kind: 'cancelled' };
-				}
+			const preparedTab: MobileBookTab = {
+				id: nextId++,
+				renderKey: nextRenderKey++,
+				kind: 'book',
+				root: index.root,
+				title: index.title,
+			};
+			try {
+				await attachBookToTab(preparedTab, index);
+			} catch (error) {
+				await cleanupPreparedTab(preparedTab, index.root);
+				return { kind: 'error', message: errorMessage(error) };
 			}
-			const existingAfterFlush = tabs.find((tab) => tab.root === norm);
-			if (existingAfterFlush) {
-				index.dispose();
-				if (existingAfterFlush.id !== activeId) {
-					const switched = await selectTab(existingAfterFlush.id);
+
+			const existingBeforeFlush = tabs.find((tab) => tab.root === norm);
+			if (existingBeforeFlush) {
+				await cleanupPreparedTab(preparedTab, index.root);
+				if (existingBeforeFlush.id !== activeId) {
+					const switched = await selectTab(existingBeforeFlush.id);
 					if (!switched) {
 						return { kind: 'cancelled' };
 					}
 				}
 				return { kind: 'opened' };
 			}
-			const currentAfterFlush = activeTab();
-			let targetTab: MobileBookTab;
-			if (!openInNewTab && currentAfterFlush && currentAfterFlush.kind === 'welcome') {
-				targetTab = currentAfterFlush;
-			} else {
-				targetTab = {
-					id: nextId++,
-					renderKey: nextRenderKey++,
-					kind: 'book',
-					root: index.root,
-					title: index.title,
-				};
-				tabs.push(targetTab);
+
+			const current = activeTab();
+			let froze = false;
+			try {
+				if (current && current.kind === 'book') {
+					if (locked) {
+						await cleanupPreparedTab(preparedTab, index.root);
+						return { kind: 'cancelled' };
+					}
+					setClosing(true);
+					froze = true;
+					const saved = await requestFlush({ requireFrozen: true });
+					if (!saved) {
+						setClosing(false);
+						froze = false;
+						await cleanupPreparedTab(preparedTab, index.root);
+						emitNotice(zh.assistantSaveFailed);
+						return { kind: 'cancelled' };
+					}
+					if (locked) {
+						setClosing(false);
+						froze = false;
+						await cleanupPreparedTab(preparedTab, index.root);
+						return { kind: 'cancelled' };
+					}
+				}
+
+				const existingAfterFlush = tabs.find((tab) => tab.root === norm);
+				if (existingAfterFlush) {
+					await cleanupPreparedTab(preparedTab, index.root);
+					if (existingAfterFlush.id !== activeId) {
+						activeId = existingAfterFlush.id;
+						await windowStore.setActive(existingAfterFlush.root);
+						if (froze) {
+							closing = false;
+							froze = false;
+						}
+						emitTabBar();
+						emitActiveRender();
+					} else if (froze) {
+						setClosing(false);
+						froze = false;
+					}
+					return { kind: 'opened' };
+				}
+
+				const currentAfterFlush = activeTab();
+				if (!openInNewTab && currentAfterFlush && currentAfterFlush.kind === 'welcome') {
+					const welcomeIdx = tabs.findIndex((tab) => tab.id === currentAfterFlush.id);
+					if (welcomeIdx >= 0) {
+						tabs[welcomeIdx] = preparedTab;
+					} else {
+						tabs.push(preparedTab);
+					}
+				} else {
+					tabs.push(preparedTab);
+				}
+				activeId = preparedTab.id;
+				await windowStore.opened(index.root);
+				if (froze) {
+					closing = false;
+					froze = false;
+				}
+				emitTabBar();
+				emitActiveRender();
+				return { kind: 'opened' };
+			} catch (error) {
+				if (froze) {
+					setClosing(false);
+					froze = false;
+				}
+				await cleanupPreparedTab(preparedTab, index.root);
+				throw error;
 			}
-			await attachBookToTab(targetTab, index);
-			activeId = targetTab.id;
-			await windowStore.opened(index.root);
-			emitTabBar();
-			emitActiveRender();
-			return { kind: 'opened' };
 		})();
 		openingRoots.set(norm, task);
 		void task.finally(() => {
@@ -599,25 +686,50 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 			return false;
 		}
 		const current = activeTab();
-		if (current && current.kind === 'book') {
-			const saved = await requestFlush();
-			if (!saved) {
-				emitNotice(zh.assistantSaveFailed);
+		let froze = false;
+		try {
+			if (current && current.kind === 'book') {
+				setClosing(true);
+				froze = true;
+				const saved = await requestFlush({ requireFrozen: true });
+				if (!saved) {
+					setClosing(false);
+					froze = false;
+					emitNotice(zh.assistantSaveFailed);
+					return false;
+				}
+			}
+			if (locked) {
+				if (froze) {
+					setClosing(false);
+					froze = false;
+				}
 				return false;
 			}
+			const target = tabs.find((tab) => tab.id === id);
+			if (!target) {
+				if (froze) {
+					setClosing(false);
+					froze = false;
+				}
+				return false;
+			}
+			activeId = target.id;
+			await windowStore.setActive(target.root);
+			if (froze) {
+				closing = false;
+				froze = false;
+			}
+			emitTabBar();
+			emitActiveRender();
+			return true;
+		} catch (error) {
+			if (froze) {
+				setClosing(false);
+				froze = false;
+			}
+			throw error;
 		}
-		if (locked) {
-			return false;
-		}
-		const target = tabs.find((tab) => tab.id === id);
-		if (!target) {
-			return false;
-		}
-		activeId = target.id;
-		await windowStore.setActive(target.root);
-		emitTabBar();
-		emitActiveRender();
-		return true;
 	};
 
 	const closeTab = async (id?: number): Promise<void> => {
@@ -633,18 +745,25 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 			return;
 		}
 		closingTabs.add(targetId);
+		let froze = false;
 		try {
 			if (initialTarget.id === activeId) {
 				setClosing(true);
-				const saved = await requestFlush();
-				setClosing(false);
+				froze = true;
+				const saved = await requestFlush({ requireFrozen: true });
 				if (!saved) {
+					setClosing(false);
+					froze = false;
 					emitNotice(zh.assistantSaveFailed);
 					return;
 				}
 			}
 			const target = tabs.find((tab) => tab.id === targetId);
 			if (!target) {
+				if (froze) {
+					setClosing(false);
+					froze = false;
+				}
 				return;
 			}
 			if (target.assistant?.isBusy()) {
@@ -653,21 +772,40 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 			await detachTabResources(target, true);
 			const idx = tabs.findIndex((tab) => tab.id === targetId);
 			if (idx < 0) {
+				if (froze) {
+					setClosing(false);
+					froze = false;
+				}
 				return;
 			}
+			const wasActive = activeId === target.id;
 			tabs.splice(idx, 1);
 			if (target.root) {
 				await windowStore.closed(target.root);
 			}
 			if (!tabs.length) {
 				ensureWelcomeTab();
-			} else if (activeId === target.id) {
+			} else if (wasActive) {
 				const nextTab = tabs[Math.min(idx, tabs.length - 1)];
 				activeId = nextTab.id;
 				await windowStore.setActive(nextTab.root);
 			}
+			if (froze) {
+				if (wasActive) {
+					closing = false;
+				} else {
+					setClosing(false);
+				}
+				froze = false;
+			}
 			emitTabBar();
 			emitActiveRender();
+		} catch (error) {
+			if (froze) {
+				setClosing(false);
+				froze = false;
+			}
+			throw error;
 		} finally {
 			closingTabs.delete(targetId);
 		}
@@ -747,6 +885,7 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 				emitCommand('blur');
 				void requestFlush().then(() => snapshots.drain());
 			} else if (event.state === 'didEnterBackground') {
+				const generation = event.generation;
 				emitCommand('blur');
 				void (async () => {
 					try {
@@ -756,7 +895,7 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 					} catch (err) {
 						console.error('Background lifecycle flush failed:', err);
 					} finally {
-						await bridge.lifecycleFlushComplete?.().catch(() => {});
+						await bridge.lifecycleFlushComplete?.(generation !== undefined ? { generation } : undefined).catch(() => {});
 					}
 				})();
 			}
@@ -1114,7 +1253,11 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 					await windowStore.saveSession(tab.root, session);
 				}
 			},
-			flushed: (saved = true) => {
+			flushed: (saved = true, flushId?: number) => {
+				if (flushId !== undefined) {
+					pendingFlushes.get(flushId)?.resolve(saved);
+					return;
+				}
 				activeFlush?.resolve(saved);
 			},
 			close: () => {
@@ -1264,6 +1407,9 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 
 	const dispose = async () => {
 		offNativeEvents();
+		for (const entry of [...pendingFlushes.values()]) {
+			entry.resolve(false);
+		}
 		await completion.drain();
 		for (const tab of [...tabs]) {
 			await detachTabResources(tab, false);

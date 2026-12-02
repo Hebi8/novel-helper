@@ -100,9 +100,9 @@ const ANTHROPIC_THINKING_BUDGET: Record<Exclude<ThoughtLevel, 'off'>, number> = 
 	high: 12288,
 };
 
-function supportsAnthropicThinkingBudget(model: string): boolean {
-	// Claude Haiku models (e.g. claude-haiku-5-5) reject thinking.budget_tokens with HTTP 400.
-	return !/^claude-haiku-|\bhaiku\b/i.test(model.trim());
+function usesLegacyAnthropicThinkingBudget(model: string): boolean {
+	// Legacy Claude 3.7 and 4.0/4.1/4.5 models use manual budget_tokens; Claude 4.6+ and 5.x require adaptive thinking + output_config.effort.
+	return /claude-(?:3-7|(?:sonnet|opus)-4-(?:0|1|5|2025))/i.test(model.trim());
 }
 
 function count(value: unknown): number | undefined {
@@ -244,8 +244,8 @@ export function buildAgentHttpRequest(req: AgentStepRequest): HttpRequest {
 	let request: HttpRequest;
 
 	if (req.protocol === 'anthropic') {
-		const canUseBudget = supportsAnthropicThinkingBudget(req.model);
-		const thinkingBudget = canUseBudget && req.thoughtLevel !== 'off' ? ANTHROPIC_THINKING_BUDGET[req.thoughtLevel] : undefined;
+		const isLegacyBudgetModel = usesLegacyAnthropicThinkingBudget(req.model);
+		const thinkingBudget = isLegacyBudgetModel && req.thoughtLevel !== 'off' ? ANTHROPIC_THINKING_BUDGET[req.thoughtLevel] : undefined;
 		const maxTokens = thinkingBudget ? Math.max(baseMaxTokens, thinkingBudget + 4096) : baseMaxTokens;
 		const anthropicMessages: Array<{ role: 'user' | 'assistant'; content: Array<Record<string, unknown>> }> = [];
 
@@ -279,11 +279,12 @@ export function buildAgentHttpRequest(req: AgentStepRequest): HttpRequest {
 			}
 		}
 
-		const thinkingBody = thinkingBudget
-			? { thinking: { type: 'enabled', budget_tokens: thinkingBudget } }
-			: req.thoughtLevel === 'off'
+		const thinkingBody =
+			req.thoughtLevel === 'off'
 				? { thinking: { type: 'disabled' } }
-				: {};
+				: thinkingBudget !== undefined
+					? { thinking: { type: 'enabled', budget_tokens: thinkingBudget } }
+					: { thinking: { type: 'adaptive' }, output_config: { effort: req.thoughtLevel } };
 
 		request = {
 			url: `${base}/v1/messages`,

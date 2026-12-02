@@ -16,7 +16,10 @@ interface CommandTarget {
 	right(section: number): void;
 	quickOpen(): void;
 }
-export function commands(target: CommandTarget): Record<MenuCommand, () => void> {
+export type CommandHandlers = Omit<Record<MenuCommand, () => void>, 'flush'> & {
+	flush(flushId?: number): void;
+};
+export function commands(target: CommandTarget): CommandHandlers {
 	const docs = target.documents;
 	const active = () => docs.sessionRef.current.active;
 	const editor = () => (active() ? docs.handles.current.get(active()!) : undefined);
@@ -68,10 +71,10 @@ export function commands(target: CommandTarget): Record<MenuCommand, () => void>
 		'right:1': () => target.right(1),
 		'right:2': () => target.right(2),
 		blur: () => docs.blur(),
-		flush: () => {
+		flush: (flushId?: number) => {
 			docs.endComposition();
 			void docs.saveAll().then((saved) => {
-				window.novel.window.flushed(saved);
+				window.novel.window.flushed(saved, flushId);
 			});
 		},
 	};

@@ -41,6 +41,10 @@ export interface IosWriteData {
 	expectedSha256?: string;
 }
 
+export interface IosTrashOptions {
+	expectedSha256?: string;
+}
+
 export interface IosConflictReplaceInput {
 	originalPath: string;
 	copyPath: string;
@@ -71,7 +75,7 @@ export type IosNativeEvent =
 	| { type: 'httpError'; streamId: string; message: string }
 	| { type: 'bookFilesChanged'; root: string; paths?: string[] }
 	| { type: 'icloudBooksChanged'; roots: string[] }
-	| { type: 'appLifecycle'; state: IosLifecycleState };
+	| { type: 'appLifecycle'; state: IosLifecycleState; generation?: number };
 
 export interface IosBridgeError extends Error {
 	code?: string;
@@ -93,7 +97,7 @@ export interface IosNativeBridge {
 	fsWriteFileAtomic(path: string, data: IosWriteData): Promise<void>;
 	fsMkdir(path: string, recursive: boolean): Promise<void>;
 	fsRenameExclusive(fromPath: string, toPath: string): Promise<void>;
-	fsTrash(path: string): Promise<void>;
+	fsTrash(path: string, options?: IosTrashOptions): Promise<void>;
 	fsResolveConflictReplace?(input: IosConflictReplaceInput): Promise<void>;
 	fsCopyBookToICloud?(sourceRoot: string, bookName: string): Promise<{ targetRoot: string }>;
 
@@ -110,7 +114,7 @@ export interface IosNativeBridge {
 	httpStreamStart(input: IosHttpStreamStartInput): Promise<{ status: number }>;
 	httpStreamAbort(input: { streamId: string }): Promise<void>;
 
-	lifecycleFlushComplete?(): Promise<void>;
+	lifecycleFlushComplete?(input?: { generation?: number }): Promise<void>;
 	openExternalUrl?(url: string): Promise<void>;
 	onEvent(listener: (event: IosNativeEvent) => void): () => void;
 }
@@ -200,7 +204,8 @@ export function createWebKitBridge(): IosNativeBridge {
 		fsWriteFileAtomic: (path, data) => invoke<void>('fsWriteFileAtomic', { path, ...data }),
 		fsMkdir: (path, recursive) => invoke<void>('fsMkdir', { path, recursive }),
 		fsRenameExclusive: (fromPath, toPath) => invoke<void>('fsRenameExclusive', { fromPath, toPath }),
-		fsTrash: (path) => invoke<void>('fsTrash', { path }),
+		fsTrash: (path, options) =>
+			invoke<void>('fsTrash', options?.expectedSha256 !== undefined ? { path, expectedSha256: options.expectedSha256 } : { path }),
 		fsResolveConflictReplace: (input) => invoke<void>('fsResolveConflictReplace', input as unknown as Record<string, unknown>),
 
 		appDataRead: (relPath) => invoke<string | null>('appDataRead', { relPath }),
@@ -215,7 +220,8 @@ export function createWebKitBridge(): IosNativeBridge {
 		httpStreamStart: (input) => invoke<{ status: number }>('httpStreamStart', input as unknown as Record<string, unknown>),
 		httpStreamAbort: (input) => invoke<void>('httpStreamAbort', input),
 
-		lifecycleFlushComplete: () => invoke<void>('lifecycleFlushComplete'),
+		lifecycleFlushComplete: (input) =>
+			invoke<void>('lifecycleFlushComplete', input?.generation !== undefined ? { generation: input.generation } : undefined),
 		openExternalUrl: (url) => invoke<void>('openExternalUrl', { url }),
 		onEvent: (listener) => {
 			listeners.add(listener);

@@ -4,7 +4,7 @@ import { buoyPath } from '../core/buoy';
 import { createWebKitBridge, type IosBridgeError } from '../mobile/bridgeTypes';
 import { createDemoIosBridge, createMemoryIosBridge } from '../mobile/mockBridge';
 import { createMobileRuntime } from '../mobile/runtime';
-import { MobileSnapshotStore } from '../mobile/stores';
+import { mobileBookId, MobileSnapshotStore } from '../mobile/stores';
 import { bytesToBase64, fromPortableBookRef, toPortableBookRef, utf8ToBytes } from '../mobile/utils';
 import {
 	ANTHROPIC_END,
@@ -452,7 +452,7 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 		}
 	});
 
-	test('requestFlush() === false blocks tab switch/open/close, coalesces concurrent flushes, and didEnterBackground signals lifecycleFlushComplete', async () => {
+	test('requestFlush() === false blocks tab switch/open/close, correlates flushId, freezes input before flush, and echoes lifecycle generation', async () => {
 		const bridge = createDemoIosBridge();
 		const runtime = await createMobileRuntime(bridge);
 		try {
@@ -464,47 +464,86 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 			const tabSea = state.tabs.find((t) => t.title === '海风手记')!;
 			assert.equal(tabSea.active, true);
 
-			// Mount a command listener that rejects flush (`flushed(false)`).
+			// Mount listeners to verify freeze ordering (`closing:true` before `flush`), stale `flushId` rejection, and unfreeze on abort.
 			let flushCount = 0;
 			let allowFlush = false;
+			let sendStaleFirst = false;
+			const flushIds: number[] = [];
+			const trace: string[] = [];
 			const notices: string[] = [];
+			const offClosing = api.window.onClosingChanged((value) => trace.push(`closing:${value}`));
 			const offNotice = api.window.onNotice((msg) => notices.push(msg));
-			const offCmd = api.window.onCommand((cmd) => {
+			const offCmd = api.window.onCommand((cmd, flushId) => {
 				if (cmd === 'flush') {
 					flushCount++;
-					setTimeout(() => api.window.flushed(allowFlush), 10);
+					assert.equal(typeof flushId, 'number');
+					flushIds.push(flushId!);
+					trace.push(`flush:${flushId}`);
+					if (sendStaleFirst && flushId! > 1) {
+						// Stale flushId from an earlier flush must be ignored and never resolve the active flush.
+						api.window.flushed(true, flushId! - 1);
+					}
+					setTimeout(() => api.window.flushed(allowFlush, flushId), 10);
 				}
 			});
 
-			// 1. selectTab aborted when flush fails.
+			// 1. selectTab freezes before flush, aborts when flush fails, and unfreezes cleanly.
+			trace.length = 0;
 			await api.tabs.select(tabFog.id);
 			state = await api.tabs.state();
 			assert.equal(state.tabs.find((t) => t.active)?.id, tabSea.id);
 			assert.ok(notices.length >= 1);
+			assert.equal(trace[0], 'closing:true');
+			assert.ok(trace[1].startsWith('flush:'));
+			assert.equal(trace[2], 'closing:false');
 
-			// 2. closeTab aborted when flush fails.
+			// 2. closeTab aborted when flush fails (and unfreezes cleanly).
+			trace.length = 0;
+			sendStaleFirst = true;
 			await api.tabs.close(tabSea.id);
 			state = await api.tabs.state();
 			assert.equal(state.tabs.length, 2);
 			assert.equal(state.tabs.find((t) => t.active)?.id, tabSea.id);
+			assert.equal(trace[0], 'closing:true');
+			assert.equal(trace[trace.length - 1], 'closing:false');
 
-			// 3. openBook (new book) aborted when flush fails.
+			// 3. openBook (new book) aborted when flush fails (and unfreezes cleanly).
 			bridge.setFile('/Local/Books/新书/.novel-helper/project.json', JSON.stringify({ version: 1, title: '新书', language: 'zh' }));
+			trace.length = 0;
 			const openRes = await api.book.open('/Local/Books/新书');
 			assert.equal(openRes.kind, 'cancelled');
 			state = await api.tabs.state();
 			assert.equal(state.tabs.length, 2);
 			assert.equal(state.tabs.find((t) => t.active)?.id, tabSea.id);
+			assert.equal(trace[0], 'closing:true');
+			assert.equal(trace[trace.length - 1], 'closing:false');
 
-			// 4. Coalescing: rapid willResignActive + didEnterBackground only emit one flush and call lifecycleFlushComplete once done.
+			// 4. Successful selectTab keeps old view frozen through swap while new tab boots with closing: false.
 			allowFlush = true;
+			sendStaleFirst = false;
+			trace.length = 0;
+			await api.tabs.select(tabFog.id);
+			state = await api.tabs.state();
+			assert.equal(state.tabs.find((t) => t.active)?.id, tabFog.id);
+			assert.equal(trace[0], 'closing:true');
+			assert.ok(trace[1].startsWith('flush:'));
+			assert.equal((await api.window.bootstrap()).closing, false);
+
+			// 5. Monotonic flushIds across requests.
+			for (let i = 1; i < flushIds.length; i++) {
+				assert.ok(flushIds[i] > flushIds[i - 1], 'flushId must strictly increase');
+			}
+
+			// 6. Coalescing + background lifecycle generation echoed back to lifecycleFlushComplete({ generation }).
 			const beforeFlush = flushCount;
 			bridge.emitEvent({ type: 'appLifecycle', state: 'willResignActive' });
-			bridge.emitEvent({ type: 'appLifecycle', state: 'didEnterBackground' });
+			bridge.emitEvent({ type: 'appLifecycle', state: 'didEnterBackground', generation: 7 });
 			await new Promise((r) => setTimeout(r, 60));
 			assert.equal(flushCount - beforeFlush, 1, 'concurrent flushes for active tab should coalesce');
 			assert.equal(bridge.lifecycleFlushCount, 1);
+			assert.deepEqual(bridge.lifecycleFlushGenerations, [7]);
 
+			offClosing();
 			offCmd();
 			offNotice();
 		} finally {
@@ -650,6 +689,30 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 			assert.equal(bridge.getFileText(`${bookRoot}/${ch1}`), '# 第1章 来信\n\n同步进来的新内容。\n');
 			assert.equal(bridge.getFileText(`${bookRoot}/${conflictRel}`), '# 第1章 来信\n\n刚更新的冲突版本。\n');
 
+			// 2b. Coordinated conflict trash rejects via expectedSha256 if conflict copy changes mid-flight, keeping copy intact.
+			const diff2 = await api.book.conflictDiff(conflictRel);
+			const origTrash = bridge.fsTrash.bind(bridge);
+			let racedTrash = false;
+			bridge.fsTrash = async (p, opts) => {
+				if (!racedTrash && p.endsWith('第1章 来信 2.md') && opts?.expectedSha256) {
+					racedTrash = true;
+					bridge.setFile(p, '# 第1章 来信\n\n删除前刚被外部更新的冲突副本。\n');
+				}
+				return origTrash(p, opts);
+			};
+			const trashConflictRes = await api.book.resolveConflict({
+				path: conflictRel,
+				action: 'trash',
+				afterHash: diff2.afterHash,
+			});
+			bridge.fsTrash = origTrash;
+			assert.equal(racedTrash, true);
+			assert.equal(trashConflictRes.ok, false);
+			if (!trashConflictRes.ok) {
+				assert.equal(trashConflictRes.reason, 'changed');
+			}
+			assert.equal(bridge.getFileText(`${bookRoot}/${conflictRel}`), '# 第1章 来信\n\n删除前刚被外部更新的冲突副本。\n');
+
 			// 3. Exclusive write rejects overwriting an existing file.
 			await assert.rejects(bridge.fsWriteFileAtomic(`${bookRoot}/${ch1}`, { utf8: 'clash', exclusive: true }), { code: 'EEXIST' });
 		} finally {
@@ -657,7 +720,7 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 		}
 	});
 
-	test('portable local:/icloud: book keys survive iOS container UUID changes and parent bookmark events refresh child books', async () => {
+	test('portable local:/icloud: book keys survive iOS container UUID changes without colliding with external app containers', async () => {
 		const envOld = {
 			localBooksPath: '/var/mobile/Containers/Data/Application/UUID-OLD/Documents/Books',
 			icloudContainerPath: '/var/mobile/Library/Mobile Documents/iCloud~io~github~hebi8~novelhelper/Documents',
@@ -666,22 +729,32 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 			localBooksPath: '/var/mobile/Containers/Data/Application/UUID-NEW/Documents/Books',
 			icloudContainerPath: envOld.icloudContainerPath,
 		};
+		const otherAppBook = '/var/mobile/Containers/Data/Application/OTHER-APP/Documents/Books/雾港';
 
-		// Pure ref round-trip + legacy raw UUID path normalization.
-		assert.equal(toPortableBookRef(`${envOld.localBooksPath}/海风手记`, envOld), 'local:海风手记');
-		assert.equal(fromPortableBookRef('local:海风手记', envNew), `${envNew.localBooksPath}/海风手记`);
-		assert.equal(fromPortableBookRef(`${envOld.localBooksPath}/海风手记`, envNew), `${envNew.localBooksPath}/海风手记`);
+		// Pure ref round-trip + external container isolation + legacy raw UUID path decoding when not an active bookmark.
+		assert.equal(toPortableBookRef(`${envOld.localBooksPath}/雾港`, envOld), 'local:雾港');
+		assert.equal(fromPortableBookRef('local:雾港', envNew), `${envNew.localBooksPath}/雾港`);
+		assert.equal(fromPortableBookRef(`${envOld.localBooksPath}/旧书`, envNew), `${envNew.localBooksPath}/旧书`);
 		assert.equal(toPortableBookRef(`${envOld.icloudContainerPath}/雾港`, envOld), 'icloud:雾港');
 
-		// 1. Run session under UUID-OLD: open local book, save session, edit chapter (recording word count + snapshot).
-		const bookOld = `${envOld.localBooksPath}/海风手记`;
+		// Another app's Documents/Books/雾港 must NOT collide with local:雾港 in portable refs, book IDs, or active-bookmark decoding!
+		assert.equal(toPortableBookRef(otherAppBook, envOld), otherAppBook);
+		assert.notEqual(mobileBookId(otherAppBook, envOld), mobileBookId(`${envOld.localBooksPath}/雾港`, envOld));
+		assert.equal(mobileBookId(`${envOld.localBooksPath}/雾港`, envOld), mobileBookId(`${envNew.localBooksPath}/雾港`, envNew));
+		assert.equal(fromPortableBookRef(otherAppBook, envNew, [otherAppBook]), otherAppBook);
+
+		// 1. Run session under UUID-OLD: open local `雾港` and external OTHER-APP `雾港`, save sessions, edit local chapter.
+		const bookOld = `${envOld.localBooksPath}/雾港`;
 		const ch1 = '正文/第1章.md';
 		const sharedAppData: Record<string, string> = {};
 		const bridgeOld = createMemoryIosBridge({
 			environment: envOld,
+			externalBookmarks: [otherAppBook],
 			files: {
-				[`${bookOld}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '海风手记', language: 'zh' }),
+				[`${bookOld}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '雾港', language: 'zh' }),
 				[`${bookOld}/${ch1}`]: '# 第1章\n\n初稿。\n',
+				[`${otherAppBook}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '外部雾港', language: 'zh' }),
+				[`${otherAppBook}/${ch1}`]: '# 第1章\n\n外部应用里的同名书。\n',
 			},
 			appData: {
 				'settings.json': JSON.stringify({ 'snapshots.intervalMinutes': 1 }),
@@ -694,8 +767,8 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 			await api.window.saveSession({ tabs: [{ path: ch1, anchor: 3, head: 3 }], active: ch1 });
 			const loaded = await api.book.read(ch1);
 			await api.book.save(ch1, '# 第1章\n\n初稿加上十个新增汉字。\n', loaded.text);
-			// Capture a closing snapshot + persist windows.json.
-			await api.tabs.close();
+			// Open the external OTHER-APP book in a second tab and switch back to local `雾港`.
+			await api.tabs.openBook(otherAppBook);
 			await api.tabs.openBook(bookOld);
 		} finally {
 			await runtimeOld.dispose();
@@ -703,7 +776,8 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 
 		// Copy persisted appData into a brand-new bridge simulating an iOS app update with UUID-NEW!
 		const windowsRaw = bridgeOld.getAppData('windows.json')!;
-		assert.ok(windowsRaw.includes('local:海风手记'), `expected portable ref in windows.json, got ${windowsRaw}`);
+		assert.ok(windowsRaw.includes('local:雾港'), `expected portable local:雾港 ref in windows.json, got ${windowsRaw}`);
+		assert.ok(windowsRaw.includes(otherAppBook), `expected external OTHER-APP path preserved in windows.json, got ${windowsRaw}`);
 		sharedAppData['windows.json'] = windowsRaw;
 		for (const dir of ['', 'word-counts', 'assistant']) {
 			for (const name of await bridgeOld.appDataList(dir)) {
@@ -715,14 +789,17 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 			}
 		}
 
-		const bookNew = `${envNew.localBooksPath}/海风手记`;
+		const bookNew = `${envNew.localBooksPath}/雾港`;
 		const externalParent = '/External/Shelf';
 		const externalChild = `${externalParent}/外置书`;
 		const bridgeNew = createMemoryIosBridge({
 			environment: envNew,
+			externalBookmarks: [otherAppBook],
 			files: {
-				[`${bookNew}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '海风手记', language: 'zh' }),
+				[`${bookNew}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '雾港', language: 'zh' }),
 				[`${bookNew}/${ch1}`]: '# 第1章\n\n初稿加上十个新增汉字。\n',
+				[`${otherAppBook}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '外部雾港', language: 'zh' }),
+				[`${otherAppBook}/${ch1}`]: '# 第1章\n\n外部应用里的同名书。\n',
 				[`${externalChild}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '外置书', language: 'zh' }),
 				[`${externalChild}/正文/第1章.md`]: '# 第1章\n\n外置原文。\n',
 			},
@@ -731,12 +808,18 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 		const runtimeNew = await createMobileRuntime(bridgeNew);
 		try {
 			const { api } = runtimeNew;
-			// Previously open local book reopened automatically under UUID-NEW with preserved session & word counts!
+			// Both local `雾港` (resolved to UUID-NEW) and external OTHER-APP `雾港` reopened as distinct tabs!
+			const tabState = await api.tabs.state();
+			assert.deepEqual(
+				tabState.tabs.map((t) => t.root),
+				[bookNew, otherAppBook],
+			);
 			const boot = await api.window.bootstrap();
 			assert.equal(boot.book?.root, bookNew);
 			assert.deepEqual(boot.session.active, ch1);
 			assert.ok(boot.words.todayWords > 0);
 			assert.ok(boot.recent.some((r) => r.root === bookNew));
+			assert.ok(boot.recent.some((r) => r.root === otherAppBook));
 
 			// External bookmark parent folder `bookFilesChanged` refreshes open child book tab with relative path mapping!
 			await api.tabs.openBook(externalChild);

@@ -75,6 +75,7 @@ final class EditorController: UIViewController, WKNavigationDelegate, UIDocument
     var pickerReply: BridgeReply?
     var watcher: BookWatcher?
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    private var backgroundGeneration = 0
     private var lastLifecycle = ""
 
     deinit {
@@ -176,6 +177,7 @@ final class EditorController: UIViewController, WKNavigationDelegate, UIDocument
         activeStreams.forEach { $0.abort() }
         pickerReply?(nil, nil)
         pickerReply = nil
+        backgroundGeneration += 1
         endBackgroundTask()
         webView.load(URLRequest(url: Self.entry))
     }
@@ -215,14 +217,17 @@ final class EditorController: UIViewController, WKNavigationDelegate, UIDocument
         if state == "didEnterBackground" {
             watcher?.suspend()
             endBackgroundTask()
+            backgroundGeneration += 1
+            let generation = backgroundGeneration
             backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Flush documents") { [weak self] in
-                self?.endBackgroundTask()
+                self?.endBackgroundTask(forGeneration: generation)
             }
-            let task = backgroundTask
             // Generous safety cap; JS ends this early via `lifecycleFlushComplete`.
             DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
-                if self?.backgroundTask == task { self?.endBackgroundTask() }
+                self?.endBackgroundTask(forGeneration: generation)
             }
+            emit(["type": "appLifecycle", "state": state, "generation": generation])
+            return
         } else if state == "didBecomeActive" {
             endBackgroundTask()
             watcher?.resume()
@@ -230,7 +235,10 @@ final class EditorController: UIViewController, WKNavigationDelegate, UIDocument
         emit(["type": "appLifecycle", "state": state])
     }
 
-    func endBackgroundTask() {
+    func endBackgroundTask(forGeneration generation: Int? = nil) {
+        if let generation, generation != backgroundGeneration {
+            return
+        }
         if backgroundTask != .invalid {
             UIApplication.shared.endBackgroundTask(backgroundTask)
             backgroundTask = .invalid

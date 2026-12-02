@@ -211,6 +211,7 @@ export function isUnderPath(child: string, root: string): boolean {
 export interface BookLocationEnv {
 	localBooksPath?: string;
 	icloudContainerPath?: string;
+	externalBookmarkPaths?: readonly string[];
 }
 
 const LEGACY_IOS_BOOKS_CONTAINER_RE = /^(?:\/private)?\/(?:.*\/)?Containers\/Data\/Application\/[^/]+\/Documents\/Books(?:\/(.*))?$/;
@@ -240,19 +241,15 @@ export function toPortableBookRef(root: string, env?: BookLocationEnv): string {
 		const rel = norm === normCloud ? '' : norm.slice(normCloud.length + 1);
 		return `icloud:${rel}`;
 	}
-	const legacyMatch = LEGACY_IOS_BOOKS_CONTAINER_RE.exec(norm);
-	if (legacyMatch) {
-		return `local:${legacyMatch[1] ?? ''}`;
-	}
 	return norm;
 }
 
 /**
  * Resolves a portable book reference (`local:<rel>`, `icloud:<rel>`), a legacy
- * iOS container-UUID local path, or an external bookmark path into the current
- * runtime's absolute path.
+ * iOS container-UUID local path (when not under an active external bookmark), or
+ * an external bookmark path into the current runtime's absolute path.
  */
-export function fromPortableBookRef(ref: string, env?: BookLocationEnv): string {
+export function fromPortableBookRef(ref: string, env?: BookLocationEnv, externalBookmarks?: readonly string[]): string {
 	if (!ref) {
 		return '';
 	}
@@ -271,6 +268,10 @@ export function fromPortableBookRef(ref: string, env?: BookLocationEnv): string 
 		return rel ? joinPath(env.icloudContainerPath, rel) : normalizePosixPath(env.icloudContainerPath);
 	}
 	const norm = normalizePosixPath(ref);
+	const bookmarks = externalBookmarks ?? env?.externalBookmarkPaths ?? [];
+	if (bookmarks.some((bookmark) => isUnderPath(norm, bookmark))) {
+		return norm;
+	}
 	const legacyMatch = LEGACY_IOS_BOOKS_CONTAINER_RE.exec(norm);
 	if (legacyMatch && env?.localBooksPath) {
 		const rel = legacyMatch[1] ?? '';

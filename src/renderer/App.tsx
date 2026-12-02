@@ -577,16 +577,18 @@ export function App() {
 			}),
 			window.novel.settings.onChanged((settings) => setInitial((value) => (value ? { ...value, settings } : value))),
 			window.novel.usage.onChanged((usage) => setInitial((value) => (value ? { ...value, usage } : value))),
-			window.novel.window.onCommand((command) => {
+			window.novel.window.onCommand((command, flushId) => {
 				if (isTransferLocked()) {
 					if (command === 'flush') {
-						window.novel.window.flushed(false);
+						window.novel.window.flushed(false, flushId);
 					}
 					return;
 				}
 				if (closingRef.current) {
-					if (command === 'flush' || command === 'blur') {
-						actionRef.current[command]();
+					if (command === 'flush') {
+						actionRef.current.flush(flushId);
+					} else if (command === 'blur') {
+						actionRef.current.blur();
 					}
 					return;
 				}
@@ -598,7 +600,11 @@ export function App() {
 				) {
 					return;
 				}
-				actionRef.current[command]();
+				if (command === 'flush') {
+					actionRef.current.flush(flushId);
+				} else {
+					actionRef.current[command]();
+				}
 			}),
 			window.novel.window.onNotice(setError),
 		];

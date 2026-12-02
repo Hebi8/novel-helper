@@ -1573,7 +1573,14 @@ export async function mobileResolveConflictCopy(
 			if (after.hash !== input.afterHash) {
 				return { ok: false, reason: 'changed', message: zh.conflictChanged };
 			}
-			await book.bridge.fsTrash(copyFull);
+			try {
+				await book.bridge.fsTrash(copyFull, { expectedSha256: input.afterHash });
+			} catch (error) {
+				if ((error as IosBridgeError).code === 'ECONFLICT') {
+					return { ok: false, reason: 'changed', message: zh.conflictChanged };
+				}
+				throw error;
+			}
 			await book.refresh(copy);
 			return { ok: true };
 		}
@@ -1608,7 +1615,6 @@ export async function mobileResolveConflictCopy(
 			if (record.files[original] !== input.beforeHash) {
 				return { ok: false, reason: 'unbacked', message: zh.conflictUnbacked };
 			}
-			replaced = true;
 			try {
 				if (book.bridge.fsResolveConflictReplace) {
 					await book.bridge.fsResolveConflictReplace({
@@ -1617,16 +1623,17 @@ export async function mobileResolveConflictCopy(
 						beforeHash: input.beforeHash,
 						afterHash: input.afterHash,
 					});
+					replaced = true;
 				} else {
 					await book.bridge.fsWriteFileAtomic(origFull, {
 						utf8: currentAfter.text.replaceAll('\n', currentAfter.lineEnding),
 						expectedSha256: input.beforeHash,
 					});
-					await book.bridge.fsTrash(copyFull);
+					replaced = true;
+					await book.bridge.fsTrash(copyFull, { expectedSha256: input.afterHash });
 				}
 			} catch (error) {
-				if ((error as IosBridgeError).code === 'ECONFLICT') {
-					replaced = false;
+				if (!replaced && (error as IosBridgeError).code === 'ECONFLICT') {
 					return { ok: false, reason: 'changed', message: zh.conflictChanged };
 				}
 				throw error;

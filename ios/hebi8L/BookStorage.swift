@@ -302,8 +302,29 @@ final class BookStorage: @unchecked Sendable {
         }
     }
 
-    private func trash(_ url: URL) throws {
+    private func trash(_ url: URL, expectedSha256: String? = nil) throws {
         try writeItem(url, options: .forDeleting, presenter: presenter(for: url)) { item in
+            if let expected = expectedSha256 {
+                var info = stat()
+                guard lstat(item.path, &info) == 0 else {
+                    if errno == ENOENT {
+                        throw BridgeError.conflict("File changed")
+                    }
+                    throw systemError()
+                }
+                guard (info.st_mode & S_IFMT) == S_IFREG else {
+                    throw BridgeError.conflict("File changed")
+                }
+                let current: Data
+                do {
+                    current = try Data(contentsOf: item)
+                } catch where posixCode(error) == ENOENT {
+                    throw BridgeError.conflict("File changed")
+                }
+                guard sha256Hex(current) == expected.lowercased() else {
+                    throw BridgeError.conflict("File changed")
+                }
+            }
             try trashWithoutCoordination(item)
             recordSelfWrite(item)
         }
@@ -465,7 +486,10 @@ final class BookStorage: @unchecked Sendable {
                 }
             }
         case "fsTrash":
-            try access(params.string("path"), follow: false, allowRoot: false, trash)
+            let expectedSha256 = params["expectedSha256"] as? String
+            try access(params.string("path"), follow: false, allowRoot: false) { url in
+                try trash(url, expectedSha256: expectedSha256)
+            }
         case "appDataRead", "appDataWriteAtomic", "appDataDelete", "appDataList":
             return try appData(method, params)
         default: throw POSIXError(.EINVAL)

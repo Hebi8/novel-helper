@@ -203,9 +203,9 @@ export interface AppAPI {
 		onClosingChanged(listener: (closing: boolean) => void): () => void;
 		bootstrap(): Promise<Bootstrap>;
 		saveSession(session: SessionState): Promise<void>;
-		flushed(saved?: boolean): void;
+		flushed(saved?: boolean, flushId?: number): void;
 		close(): void;
-		onCommand(listener: (command: MenuCommand) => void): () => void;
+		onCommand(listener: (command: MenuCommand, flushId?: number) => void): () => void;
 		onNotice(listener: (message: string) => void): () => void;
 	};
 	tabs: {

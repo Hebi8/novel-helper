@@ -110,7 +110,8 @@ extension EditorController {
                     let value = try await worker.runRead { try $0.readFile(path) }
                     reply(value, nil)
                 case "lifecycleFlushComplete":
-                    endBackgroundTask()
+                    let generation = params["generation"] as? Int
+                    endBackgroundTask(forGeneration: generation)
                     reply(NSNull(), nil)
                 case "secretsHas", "secretsSet", "secretsClear":
                     let value: Any = try await worker.run { _ in
