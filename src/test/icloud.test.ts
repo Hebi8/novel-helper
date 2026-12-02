@@ -1,15 +1,20 @@
 import * as assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import fsPromises = require('node:fs/promises');
-import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { describe, test } from 'node:test';
 import { isBookInICloud } from '../main/book/files';
 import {
 	copyBookToICloud,
+	ICLOUD_BOOKS_FOLDER,
+	ICLOUD_UBIQUITY_DOCUMENTS,
+	ICLOUD_UBIQUITY_FOLDER,
 	icloudBooksRoot,
 	icloudDriveRoot,
+	icloudUbiquityBooksRoot,
+	icloudUbiquityContainerRoot,
 	isICloudDriveAvailable,
 	isICloudDriveAvailableSync,
 	listICloudBooks,
@@ -445,5 +450,96 @@ describe('iCloud Drive books', () => {
 		store.replaceRecent('/local/book', '/icloud/hebi8L/book');
 		assert.deepEqual(store.value.recent, ['/icloud/hebi8L/book', '/local/other']);
 		assert.deepEqual(new WindowStore(root).value.recent, ['/icloud/hebi8L/book', '/local/other']);
+	});
+
+	test('prefers dedicated ubiquity container when present and falls back to legacy CloudDocs otherwise', async (t) => {
+		const root = await mkdtemp(join(tmpdir(), 'novel-icloud-ubiquity-'));
+		t.after(() => rm(root, { recursive: true, force: true }));
+
+		const mobileDocs = join(root, 'Mobile Documents');
+		await mkdir(mobileDocs, { recursive: true });
+		assert.equal(ICLOUD_UBIQUITY_FOLDER, 'iCloud~io~github~hebi8~novelhelper');
+		assert.equal(ICLOUD_UBIQUITY_DOCUMENTS, 'Documents');
+		assert.equal(icloudUbiquityContainerRoot(mobileDocs), join(mobileDocs, ICLOUD_UBIQUITY_FOLDER));
+		assert.equal(icloudUbiquityBooksRoot(mobileDocs), join(mobileDocs, ICLOUD_UBIQUITY_FOLDER, ICLOUD_UBIQUITY_DOCUMENTS));
+
+		// Only legacy CloudDocs exists -> icloudBooksRoot returns com~apple~CloudDocs/hebi8L.
+		await mkdir(icloudDriveRoot(mobileDocs), { recursive: true });
+		assert.equal(icloudBooksRoot(mobileDocs), join(icloudDriveRoot(mobileDocs), ICLOUD_BOOKS_FOLDER));
+
+		// Dedicated container exists (even without CloudDocs) -> available & preferred.
+		await rm(icloudDriveRoot(mobileDocs), { recursive: true, force: true });
+		await mkdir(icloudUbiquityContainerRoot(mobileDocs), { recursive: true });
+		assert.equal(isICloudDriveAvailableSync(mobileDocs), true);
+		assert.equal(await isICloudDriveAvailable(mobileDocs), true);
+		assert.equal(icloudBooksRoot(mobileDocs), icloudUbiquityBooksRoot(mobileDocs));
+
+		// copyBookToICloud writes directly into dedicated ubiquity container Documents/.
+		const source = join(root, '雾港');
+		await cp(resolve('examples'), source, { recursive: true });
+		const target = await copyBookToICloud(source, {
+			icloudRoot: mobileDocs,
+			trashItem: async () => {},
+		});
+		assert.equal(target, join(icloudUbiquityBooksRoot(mobileDocs), '雾港'));
+		assert.equal(existsSync(join(target, '.novel-helper/project.json')), true);
+		assert.equal(isBookInICloud(target, mobileDocs), true);
+		assert.equal(existsSync(join(icloudDriveRoot(mobileDocs), ICLOUD_BOOKS_FOLDER)), false);
+	});
+
+	test('lists, deduplicates, sorts naturally, and watches books across both dedicated container and legacy CloudDocs', async (t) => {
+		const root = await mkdtemp(join(tmpdir(), 'novel-icloud-dual-'));
+		t.after(() => rm(root, { recursive: true, force: true }));
+
+		const mobileDocs = join(root, 'Mobile Documents');
+		const ubiquityContainer = icloudUbiquityContainerRoot(mobileDocs);
+		const ubiquityBooks = icloudUbiquityBooksRoot(mobileDocs);
+		const driveRoot = icloudDriveRoot(mobileDocs);
+		const legacyBooks = join(driveRoot, ICLOUD_BOOKS_FOLDER);
+		await mkdir(ubiquityContainer, { recursive: true });
+		await mkdir(driveRoot, { recursive: true });
+
+		// When both exist, icloudBooksRoot chooses the dedicated container.
+		assert.equal(icloudBooksRoot(mobileDocs), ubiquityBooks);
+
+		const updates: string[][] = [];
+		const stop = watchICloudBooks(mobileDocs, (books) => updates.push(books));
+		t.after(stop);
+
+		await mkdir(join(ubiquityBooks, '第10本'), { recursive: true });
+		await mkdir(join(legacyBooks, '第2本'), { recursive: true });
+
+		const expectedFirst = [join(legacyBooks, '第2本'), join(ubiquityBooks, '第10本')];
+		const deadline = Date.now() + 3000;
+		while (Date.now() < deadline) {
+			if (JSON.stringify(updates.at(-1)) === JSON.stringify(expectedFirst)) {
+				break;
+			}
+			await new Promise((done) => setTimeout(done, 40));
+		}
+		assert.deepEqual(await listICloudBooks(mobileDocs), expectedFirst);
+		assert.deepEqual(updates.at(-1), expectedFirst);
+
+		// Adding a book to the dedicated container triggers watcher live update while keeping legacy books.
+		await mkdir(join(ubiquityBooks, '第3本'), { recursive: true });
+		const expectedSecond = [join(legacyBooks, '第2本'), join(ubiquityBooks, '第3本'), join(ubiquityBooks, '第10本')];
+		const secondDeadline = Date.now() + 3000;
+		while (Date.now() < secondDeadline) {
+			if (JSON.stringify(updates.at(-1)) === JSON.stringify(expectedSecond)) {
+				break;
+			}
+			await new Promise((done) => setTimeout(done, 40));
+		}
+		assert.deepEqual(await listICloudBooks(mobileDocs), expectedSecond);
+		assert.deepEqual(updates.at(-1), expectedSecond);
+
+		// If legacy hebi8L is symlinked to the dedicated Documents directory, realpath deduplication prefers the dedicated container path.
+		const dedupMobileDocs = join(root, 'Mobile Documents Dedup');
+		const dedupUbiquityBooks = icloudUbiquityBooksRoot(dedupMobileDocs);
+		const dedupDrive = icloudDriveRoot(dedupMobileDocs);
+		await mkdir(join(dedupUbiquityBooks, '雾港'), { recursive: true });
+		await mkdir(dedupDrive, { recursive: true });
+		await symlink(dedupUbiquityBooks, join(dedupDrive, ICLOUD_BOOKS_FOLDER));
+		assert.deepEqual(await listICloudBooks(dedupMobileDocs), [join(dedupUbiquityBooks, '雾港')]);
 	});
 });

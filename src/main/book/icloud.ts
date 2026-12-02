@@ -1,6 +1,6 @@
 import { realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
-import { copyFile, lstat, mkdir, open, readdir, rename, stat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { copyFile, lstat, mkdir, open, readdir, realpath, rename, stat } from 'node:fs/promises';
+import { basename, join, normalize } from 'node:path';
 import { comparePaths } from '../../core/naturalSort';
 import { skipsFolder } from '../../core/snapshot';
 import { errorMessage } from '../../shared/errors';
@@ -10,36 +10,53 @@ import { currentICloudRoot, isBookInICloud } from './files';
 
 export const ICLOUD_DRIVE_FOLDER = 'com~apple~CloudDocs';
 export const ICLOUD_BOOKS_FOLDER = 'hebi8L';
+export const ICLOUD_UBIQUITY_FOLDER = 'iCloud~io~github~hebi8~novelhelper';
+export const ICLOUD_UBIQUITY_DOCUMENTS = 'Documents';
+
+function isDirectorySync(dir: string): boolean {
+	try {
+		return statSync(dir).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+async function isDirectory(dir: string): Promise<boolean> {
+	try {
+		return (await stat(dir)).isDirectory();
+	} catch {
+		return false;
+	}
+}
 
 export function icloudDriveRoot(icloudRoot = currentICloudRoot()): string {
 	return join(icloudRoot, ICLOUD_DRIVE_FOLDER);
 }
 
+export function icloudUbiquityContainerRoot(icloudRoot = currentICloudRoot()): string {
+	return join(icloudRoot, ICLOUD_UBIQUITY_FOLDER);
+}
+
+export function icloudUbiquityBooksRoot(icloudRoot = currentICloudRoot()): string {
+	return join(icloudUbiquityContainerRoot(icloudRoot), ICLOUD_UBIQUITY_DOCUMENTS);
+}
+
 export function icloudBooksRoot(icloudRoot = currentICloudRoot()): string {
+	if (isDirectorySync(icloudUbiquityContainerRoot(icloudRoot))) {
+		return icloudUbiquityBooksRoot(icloudRoot);
+	}
 	return join(icloudDriveRoot(icloudRoot), ICLOUD_BOOKS_FOLDER);
 }
 
 export function isICloudDriveAvailableSync(icloudRoot = currentICloudRoot()): boolean {
-	try {
-		return statSync(icloudDriveRoot(icloudRoot)).isDirectory();
-	} catch {
-		return false;
-	}
+	return isDirectorySync(icloudUbiquityContainerRoot(icloudRoot)) || isDirectorySync(icloudDriveRoot(icloudRoot));
 }
 
 export async function isICloudDriveAvailable(icloudRoot = currentICloudRoot()): Promise<boolean> {
-	try {
-		return (await stat(icloudDriveRoot(icloudRoot))).isDirectory();
-	} catch {
-		return false;
-	}
+	return (await isDirectory(icloudUbiquityContainerRoot(icloudRoot))) || (await isDirectory(icloudDriveRoot(icloudRoot)));
 }
 
-export async function listICloudBooks(icloudRoot = currentICloudRoot()): Promise<string[]> {
-	if (!(await isICloudDriveAvailable(icloudRoot))) {
-		return [];
-	}
-	const booksDir = icloudBooksRoot(icloudRoot);
+async function readBookFolders(booksDir: string): Promise<string[]> {
 	let entries;
 	try {
 		entries = await readdir(booksDir, { withFileTypes: true });
@@ -51,29 +68,79 @@ export async function listICloudBooks(icloudRoot = currentICloudRoot()): Promise
 	}
 	return entries
 		.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !entry.name.endsWith('.partial'))
-		.map((entry) => entry.name)
-		.sort(comparePaths)
-		.map((name) => join(booksDir, name));
+		.map((entry) => join(booksDir, entry.name));
+}
+
+export async function listICloudBooks(icloudRoot = currentICloudRoot()): Promise<string[]> {
+	const [hasUbiquity, hasDrive] = await Promise.all([
+		isDirectory(icloudUbiquityContainerRoot(icloudRoot)),
+		isDirectory(icloudDriveRoot(icloudRoot)),
+	]);
+	if (!hasUbiquity && !hasDrive) {
+		return [];
+	}
+	const roots: string[] = [];
+	if (hasUbiquity) {
+		roots.push(icloudUbiquityBooksRoot(icloudRoot));
+	}
+	if (hasDrive) {
+		roots.push(join(icloudDriveRoot(icloudRoot), ICLOUD_BOOKS_FOLDER));
+	}
+	const candidates = (await Promise.all(roots.map((booksDir) => readBookFolders(booksDir)))).flat();
+	const seen = new Set<string>();
+	const unique: string[] = [];
+	for (const fullPath of candidates) {
+		const canonical = await realpath(fullPath).catch(() => normalize(fullPath));
+		if (seen.has(canonical)) {
+			continue;
+		}
+		seen.add(canonical);
+		unique.push(fullPath);
+	}
+	return unique.sort((a, b) => comparePaths(basename(a), basename(b)) || comparePaths(a, b));
+}
+
+interface WatchTarget {
+	parent: string;
+	childName: string;
+	booksDir: string;
 }
 
 export function watchICloudBooks(icloudRoot: string, onChange: (books: string[]) => void): () => void {
-	let realDrive: string;
-	try {
-		realDrive = realpathSync(icloudDriveRoot(icloudRoot));
-		if (!statSync(realDrive).isDirectory()) {
-			return () => {};
+	const targets: WatchTarget[] = [
+		{
+			parent: icloudUbiquityContainerRoot(icloudRoot),
+			childName: ICLOUD_UBIQUITY_DOCUMENTS,
+			booksDir: icloudUbiquityBooksRoot(icloudRoot),
+		},
+		{
+			parent: icloudDriveRoot(icloudRoot),
+			childName: ICLOUD_BOOKS_FOLDER,
+			booksDir: join(icloudDriveRoot(icloudRoot), ICLOUD_BOOKS_FOLDER),
+		},
+	];
+	const activeTargets: Array<WatchTarget & { realParent: string }> = [];
+	for (const target of targets) {
+		try {
+			const realParent = realpathSync(target.parent);
+			if (statSync(realParent).isDirectory()) {
+				activeTargets.push({ ...target, realParent });
+			}
+		} catch {
+			// Skip absent container root.
 		}
-	} catch {
+	}
+	if (!activeTargets.length) {
 		return () => {};
 	}
-	const booksDir = icloudBooksRoot(icloudRoot);
-	let booksWatcher: FSWatcher | undefined;
-	let booksIno: number | undefined;
+
+	const parentWatchers: FSWatcher[] = [];
+	const bookWatchers = new Map<string, { watcher: FSWatcher; ino: number }>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let closed = false;
 	let previous: string | undefined;
 
-	const syncBooksWatcher = () => {
+	const syncBooksWatcher = (booksDir: string) => {
 		if (closed) {
 			return;
 		}
@@ -88,23 +155,30 @@ export function watchICloudBooks(icloudRoot: string, onChange: (books: string[])
 		} catch {
 			ino = undefined;
 		}
+		const existing = bookWatchers.get(booksDir);
 		if (ino === undefined || !realBooks) {
-			booksWatcher?.close();
-			booksWatcher = undefined;
-			booksIno = undefined;
+			existing?.watcher.close();
+			bookWatchers.delete(booksDir);
 			return;
 		}
-		if (booksWatcher && booksIno === ino) {
+		if (existing && existing.ino === ino) {
 			return;
 		}
-		booksWatcher?.close();
-		booksIno = ino;
-		booksWatcher = watch(realBooks, () => schedule());
-		booksWatcher.on('error', () => {
-			booksWatcher?.close();
-			booksWatcher = undefined;
-			booksIno = undefined;
+		existing?.watcher.close();
+		const watcher = watch(realBooks, () => schedule());
+		watcher.on('error', () => {
+			watcher.close();
+			if (bookWatchers.get(booksDir)?.watcher === watcher) {
+				bookWatchers.delete(booksDir);
+			}
 		});
+		bookWatchers.set(booksDir, { watcher, ino });
+	};
+
+	const syncAll = () => {
+		for (const target of activeTargets) {
+			syncBooksWatcher(target.booksDir);
+		}
 	};
 
 	const schedule = () => {
@@ -113,7 +187,7 @@ export function watchICloudBooks(icloudRoot: string, onChange: (books: string[])
 		}
 		clearTimeout(timer);
 		timer = setTimeout(() => {
-			syncBooksWatcher();
+			syncAll();
 			void listICloudBooks(icloudRoot).then(
 				(books) => {
 					if (closed) {
@@ -130,19 +204,22 @@ export function watchICloudBooks(icloudRoot: string, onChange: (books: string[])
 		}, 50);
 	};
 
-	const driveWatcher = watch(realDrive, (_event, filename) => {
-		const name = filename?.toString();
-		if (!name || name === ICLOUD_BOOKS_FOLDER) {
-			syncBooksWatcher();
-			schedule();
-		}
-	});
-	driveWatcher.on('error', () => {
-		driveWatcher.close();
-	});
-	syncBooksWatcher();
+	for (const target of activeTargets) {
+		const parentWatcher = watch(target.realParent, (_event, filename) => {
+			const name = filename?.toString();
+			if (!name || name === target.childName) {
+				syncBooksWatcher(target.booksDir);
+				schedule();
+			}
+		});
+		parentWatcher.on('error', () => {
+			parentWatcher.close();
+		});
+		parentWatchers.push(parentWatcher);
+	}
+	syncAll();
 	const initTimer = setTimeout(() => {
-		syncBooksWatcher();
+		syncAll();
 		schedule();
 	}, 100);
 
@@ -150,8 +227,13 @@ export function watchICloudBooks(icloudRoot: string, onChange: (books: string[])
 		closed = true;
 		clearTimeout(timer);
 		clearTimeout(initTimer);
-		driveWatcher.close();
-		booksWatcher?.close();
+		for (const watcher of parentWatchers) {
+			watcher.close();
+		}
+		for (const entry of bookWatchers.values()) {
+			entry.watcher.close();
+		}
+		bookWatchers.clear();
 	};
 }
 
