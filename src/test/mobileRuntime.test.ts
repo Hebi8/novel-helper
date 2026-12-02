@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { after, describe, test } from 'node:test';
 import { buoyPath } from '../core/buoy';
+import { createWebKitBridge } from '../mobile/bridgeTypes';
 import { createDemoIosBridge, createMemoryIosBridge } from '../mobile/mockBridge';
 import { createMobileRuntime } from '../mobile/runtime';
 import { bytesToBase64, utf8ToBytes } from '../mobile/utils';
@@ -26,6 +27,25 @@ async function serve(respond: Parameters<typeof fakeServer>[0]) {
 	servers.push(server);
 	return server;
 }
+
+test('WebKit reply errors retain filesystem codes and unprefixed messages', async () => {
+	const errors = [new Error('ENOENT: Path does not exist'), new Error('EEXIST: Already exists'), '[EINVAL]: Invalid name'];
+	const postMessage = async () => {
+		throw errors.shift();
+	};
+	Object.defineProperty(globalThis, 'window', {
+		configurable: true,
+		value: { webkit: { messageHandlers: { hebi8l: { postMessage } } } },
+	});
+	try {
+		const bridge = createWebKitBridge();
+		await assert.rejects(bridge.fsReaddir('/missing'), { code: 'ENOENT', message: 'Path does not exist' });
+		await assert.rejects(bridge.fsRenameExclusive('/a', '/b'), { code: 'EEXIST', message: 'Already exists' });
+		await assert.rejects(bridge.createBookFolder({ name: '..', location: 'local' }), { code: 'EINVAL', message: 'Invalid name' });
+	} finally {
+		Reflect.deleteProperty(globalThis, 'window');
+	}
+});
 
 describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 	test('multi-book tabs, iCloud & local discovery, createBook -> initialize, and saveToICloud', async () => {

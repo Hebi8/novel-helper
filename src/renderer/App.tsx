@@ -612,9 +612,27 @@ export function App() {
 		const blockedEvents = ['keydown', 'keypress', 'beforeinput', 'paste', 'drop'] as const;
 		blockedEvents.forEach((name) => window.addEventListener(name, blockLockedInput, true));
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (!isWindowLocked()) {
-				handleBookTabShortcut(event);
+			if (isWindowLocked() || event.isComposing) {
+				return;
 			}
+			if (window.novelPlatform === 'ios') {
+				if (document.querySelector('[aria-modal="true"]') || modalOpenRef.current) {
+					return;
+				}
+				if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+					if (event.code === 'Comma' || event.key === ',') {
+						event.preventDefault();
+						void window.novel.settings.open();
+						return;
+					}
+					if (event.key.toLowerCase() === 'p' && bookRootRef.current) {
+						event.preventDefault();
+						actionRef.current.quickOpen();
+						return;
+					}
+				}
+			}
+			handleBookTabShortcut(event);
 		};
 		const onBlur = () => {
 			if (!isWindowLocked()) {

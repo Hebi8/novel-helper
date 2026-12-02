@@ -114,8 +114,14 @@ interface BridgeReplyError {
 }
 
 function asBridgeError(error: unknown): IosBridgeError {
-	if (error instanceof Error) {
-		return error as IosBridgeError;
+	if (error instanceof Error || typeof error === 'string') {
+		const err: IosBridgeError = typeof error === 'string' ? new Error(error) : error;
+		const match = err.code === undefined && /^\[?(ENOENT|EEXIST|ENOTDIR|EISDIR|EACCES|EPERM|EINVAL)\]?:\s*(.*)$/.exec(err.message);
+		if (match) {
+			err.code = match[1];
+			err.message = match[2] || err.message;
+		}
+		return err;
 	}
 	if (typeof error === 'object' && error !== null) {
 		const obj = error as BridgeReplyError;
