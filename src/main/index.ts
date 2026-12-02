@@ -186,7 +186,7 @@ if (!app.requestSingleInstanceLock()) {
 				}
 				const id = focusedBookSenderId();
 				const book = id !== undefined ? books.get(id) : undefined;
-				return Boolean(book && !book.inICloud);
+				return Boolean(book && !book.inTargetICloud);
 			},
 			isMainWindowLocked: () => Boolean(mainShell?.isLocked()),
 			isViewClosing: (event) => Boolean(mainShell?.isViewClosing(event.sender.id)),

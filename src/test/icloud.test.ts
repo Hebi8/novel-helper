@@ -15,6 +15,7 @@ import {
 	icloudDriveRoot,
 	icloudUbiquityBooksRoot,
 	icloudUbiquityContainerRoot,
+	isBookInTargetICloud,
 	isICloudDriveAvailable,
 	isICloudDriveAvailableSync,
 	listICloudBooks,
@@ -541,5 +542,42 @@ describe('iCloud Drive books', () => {
 		await mkdir(dedupDrive, { recursive: true });
 		await symlink(dedupUbiquityBooks, join(dedupDrive, ICLOUD_BOOKS_FOLDER));
 		assert.deepEqual(await listICloudBooks(dedupMobileDocs), [join(dedupUbiquityBooks, '雾港')]);
+	});
+
+	test('allows migrating a legacy com~apple~CloudDocs/hebi8L book to dedicated ubiquity container while preserving inICloud conflict detection', async (t) => {
+		const root = await mkdtemp(join(tmpdir(), 'novel-icloud-migrate-'));
+		t.after(() => rm(root, { recursive: true, force: true }));
+
+		const mobileDocs = join(root, 'Mobile Documents');
+		const ubiquityContainer = icloudUbiquityContainerRoot(mobileDocs);
+		const ubiquityBooks = icloudUbiquityBooksRoot(mobileDocs);
+		const legacyBook = join(icloudDriveRoot(mobileDocs), ICLOUD_BOOKS_FOLDER, '雾港');
+		await mkdir(ubiquityContainer, { recursive: true });
+		await cp(resolve('examples'), legacyBook, { recursive: true });
+
+		// Legacy book is in Mobile Documents (conflict copies still detected), but NOT in the target dedicated container.
+		assert.equal(isBookInICloud(legacyBook, mobileDocs), true);
+		assert.equal(isBookInTargetICloud(legacyBook, mobileDocs), false);
+
+		const target = await copyBookToICloud(legacyBook, {
+			icloudRoot: mobileDocs,
+			trashItem: async () => {},
+		});
+		assert.equal(target, join(ubiquityBooks, '雾港'));
+		assert.equal(isBookInICloud(target, mobileDocs), true);
+		assert.equal(isBookInTargetICloud(target, mobileDocs), true);
+
+		// Legacy copy remains completely intact while dedicated container received identical files.
+		assert.deepEqual(await listAllRelativeFiles(target), await listAllRelativeFiles(legacyBook));
+		assert.equal(existsSync(join(legacyBook, '.novel-helper/project.json')), true);
+
+		// Copying a book already in the target dedicated container rejects with saveToICloudAlready.
+		await assert.rejects(
+			copyBookToICloud(target, {
+				icloudRoot: mobileDocs,
+				trashItem: async () => {},
+			}),
+			/这本书已经在 iCloud 云盘里/,
+		);
 	});
 });

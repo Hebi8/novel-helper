@@ -36,6 +36,7 @@ import {
 	FileFormatError,
 	type LineEnding,
 } from './files';
+import { isBookInTargetICloud } from './icloud';
 const groupsFor = (settings: Settings) =>
 	[
 		['lore', settings['files.lore']],
@@ -180,6 +181,7 @@ export class BookIndex {
 		this.fileListeners.forEach((listener) => listener(file));
 	}
 	readonly inICloud: boolean;
+	readonly inTargetICloud: boolean;
 	constructor(
 		readonly root: string,
 		settings: Settings = defaults,
@@ -187,6 +189,7 @@ export class BookIndex {
 	) {
 		this.settings = settings;
 		this.inICloud = isBookInICloud(root, icloudRoot);
+		this.inTargetICloud = isBookInTargetICloud(root, icloudRoot);
 		this.library = new Library(settings['files.bookNames']);
 	}
 	async load(): Promise<void> {
@@ -228,6 +231,7 @@ export class BookIndex {
 			root: this.root,
 			name: this.title,
 			inICloud: this.inICloud,
+			inTargetICloud: this.inTargetICloud,
 			tree: this.library.tree(),
 			conflicts: this.conflictList(),
 			referenceVersion: this.referenceVersion,

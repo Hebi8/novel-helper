@@ -1,12 +1,13 @@
 import { realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { copyFile, lstat, mkdir, open, readdir, realpath, rename, stat } from 'node:fs/promises';
 import { basename, join, normalize } from 'node:path';
+import { isUnderICloudRoot } from '../../core/conflict';
 import { comparePaths } from '../../core/naturalSort';
 import { skipsFolder } from '../../core/snapshot';
 import { errorMessage } from '../../shared/errors';
 import { zh } from '../../shared/strings';
 import { info } from '../scaffold/disk';
-import { currentICloudRoot, isBookInICloud } from './files';
+import { currentICloudRoot } from './files';
 
 export const ICLOUD_DRIVE_FOLDER = 'com~apple~CloudDocs';
 export const ICLOUD_BOOKS_FOLDER = 'hebi8L';
@@ -46,6 +47,14 @@ export function icloudBooksRoot(icloudRoot = currentICloudRoot()): string {
 		return icloudUbiquityBooksRoot(icloudRoot);
 	}
 	return join(icloudDriveRoot(icloudRoot), ICLOUD_BOOKS_FOLDER);
+}
+
+export function isBookInTargetICloud(bookRoot: string, icloudRoot = currentICloudRoot()): boolean {
+	try {
+		return isUnderICloudRoot(realpathSync(bookRoot), realpathSync(icloudBooksRoot(icloudRoot)));
+	} catch {
+		return false;
+	}
 }
 
 export function isICloudDriveAvailableSync(icloudRoot = currentICloudRoot()): boolean {
@@ -375,7 +384,7 @@ export async function copyBookToICloud(
 	},
 ): Promise<string> {
 	const icloudRoot = options.icloudRoot ?? currentICloudRoot();
-	if (isBookInICloud(sourceRoot, icloudRoot)) {
+	if (isBookInTargetICloud(sourceRoot, icloudRoot)) {
 		throw new Error(zh.saveToICloudAlready);
 	}
 	if (!(await isICloudDriveAvailable(icloudRoot))) {

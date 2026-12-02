@@ -142,7 +142,7 @@ export function App() {
 		}
 		setOpenResultState(next);
 	};
-	const canSaveToICloud = Boolean(book && !book.inICloud && initial?.icloudAvailable);
+	const canSaveToICloud = Boolean(book && !(book.inTargetICloud ?? book.inICloud) && initial?.icloudAvailable);
 	useEffect(() => {
 		document.title = book ? book.name : zh.app;
 	}, [book]);

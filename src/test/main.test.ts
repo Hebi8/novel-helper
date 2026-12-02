@@ -218,6 +218,7 @@ test('deleting and restoring an opened file emits both changes and restores the 
 	const { book, index } = await fixture(t);
 	const original = (await index.read(chapter)).text;
 	index.start();
+	await sleep(300);
 	const removed = new Promise<void>((resolve) => {
 		index.onFileChanged((file) => {
 			if (file.path === chapter && file.text === '' && file.missing === true) {
