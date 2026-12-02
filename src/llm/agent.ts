@@ -22,6 +22,8 @@ export interface AgentToolCall {
 	arguments: Record<string, unknown>;
 	rawArguments: string;
 	parseError?: string;
+	/** Provider-specific opaque metadata (e.g. Gemini 3 `{ google: { thought_signature } }`). */
+	extraContent?: Record<string, unknown>;
 }
 
 export interface AgentToolResult {
@@ -31,6 +33,15 @@ export interface AgentToolResult {
 	isError?: boolean;
 }
 
+export type AnthropicThinkingBlock =
+	| { kind: 'thinking'; text: string; signature: string }
+	| { kind: 'redacted_thinking'; data: string };
+
+export type AnthropicContentBlock =
+	| AnthropicThinkingBlock
+	| { kind: 'text'; text: string }
+	| { kind: 'tool_use'; id: string; name: string; input: Record<string, unknown> };
+
 export type AgentMessage =
 	| { role: 'user'; text: string }
 	| {
@@ -38,6 +49,10 @@ export type AgentMessage =
 			text: string;
 			thinking?: string;
 			thinkingSignature?: string;
+			/** Ordered Anthropic thinking/redacted_thinking blocks (preserves empty-text signed blocks). */
+			thinkingBlocks?: AnthropicThinkingBlock[];
+			/** Full ordered Anthropic content blocks so interleaved thinking/redacted_thinking/text/tool_use round-trip verbatim. */
+			anthropicBlocks?: AnthropicContentBlock[];
 			toolCalls: AgentToolCall[];
 	  }
 	| { role: 'tool'; results: AgentToolResult[] };
@@ -66,9 +81,11 @@ export interface AgentStepCallbacks {
 	onToolCallStart?(call: { id: string; name: string }): void;
 }
 
-export type AgentStopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'cancelled';
+export type AgentStopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'cancelled' | 'error';
 
 export interface AgentStepResult {
+	status: 'ok' | 'cancelled' | 'error';
+	error?: string;
 	message: Extract<AgentMessage, { role: 'assistant' }>;
 	stopReason: AgentStopReason;
 	usage?: Usage;
@@ -82,6 +99,11 @@ const ANTHROPIC_THINKING_BUDGET: Record<Exclude<ThoughtLevel, 'off'>, number> = 
 	medium: 6144,
 	high: 12288,
 };
+
+function supportsAnthropicThinkingBudget(model: string): boolean {
+	// Claude Haiku models (e.g. claude-haiku-5-5) reject thinking.budget_tokens with HTTP 400.
+	return !/^claude-haiku-|\bhaiku\b/i.test(model.trim());
+}
 
 function count(value: unknown): number | undefined {
 	return typeof value === 'number' ? value : undefined;
@@ -112,7 +134,32 @@ function describeError(error: unknown): string {
 	return cause ? `${error.message} (${cause})` : error.message;
 }
 
-function parseToolArguments(raw: string, fallback?: Record<string, unknown>): { arguments: Record<string, unknown>; rawArguments: string; parseError?: string } {
+function mergeRecord(
+	target: Record<string, unknown> | undefined,
+	incoming: Record<string, unknown>,
+): Record<string, unknown> {
+	const out: Record<string, unknown> = { ...(target ?? {}) };
+	for (const [key, value] of Object.entries(incoming)) {
+		if (
+			value &&
+			typeof value === 'object' &&
+			!Array.isArray(value) &&
+			out[key] &&
+			typeof out[key] === 'object' &&
+			!Array.isArray(out[key])
+		) {
+			out[key] = mergeRecord(out[key] as Record<string, unknown>, value as Record<string, unknown>);
+		} else {
+			out[key] = value;
+		}
+	}
+	return out;
+}
+
+function parseToolArguments(
+	raw: string,
+	fallback?: Record<string, unknown>,
+): { arguments: Record<string, unknown>; rawArguments: string; parseError?: string } {
 	const trimmed = raw.trim();
 	if (!trimmed) {
 		const base = fallback ?? {};
@@ -133,13 +180,72 @@ function parseToolArguments(raw: string, fallback?: Record<string, unknown>): { 
 	}
 }
 
+function serializeAnthropicAssistantBlocks(msg: Extract<AgentMessage, { role: 'assistant' }>): Array<Record<string, unknown>> {
+	const blocks: Array<Record<string, unknown>> = [];
+	if (msg.anthropicBlocks?.length) {
+		for (const block of msg.anthropicBlocks) {
+			if (block.kind === 'thinking') {
+				// Preserve empty-text signed thinking blocks as long as signature is present.
+				if (block.signature) {
+					blocks.push({ type: 'thinking', thinking: block.text, signature: block.signature });
+				}
+			} else if (block.kind === 'redacted_thinking') {
+				if (block.data) {
+					blocks.push({ type: 'redacted_thinking', data: block.data });
+				}
+			} else if (block.kind === 'text') {
+				if (block.text) {
+					blocks.push({ type: 'text', text: block.text });
+				}
+			} else if (block.kind === 'tool_use') {
+				blocks.push({
+					type: 'tool_use',
+					id: block.id,
+					name: block.name,
+					input: block.input,
+				});
+			}
+		}
+	} else {
+		if (msg.thinkingBlocks?.length) {
+			for (const block of msg.thinkingBlocks) {
+				if (block.kind === 'thinking') {
+					if (block.signature) {
+						blocks.push({ type: 'thinking', thinking: block.text, signature: block.signature });
+					}
+				} else if (block.kind === 'redacted_thinking' && block.data) {
+					blocks.push({ type: 'redacted_thinking', data: block.data });
+				}
+			}
+		} else if (msg.thinkingSignature) {
+			blocks.push({ type: 'thinking', thinking: msg.thinking ?? '', signature: msg.thinkingSignature });
+		}
+		if (msg.text) {
+			blocks.push({ type: 'text', text: msg.text });
+		}
+		for (const call of msg.toolCalls) {
+			blocks.push({
+				type: 'tool_use',
+				id: call.id,
+				name: call.name,
+				input: call.arguments,
+			});
+		}
+	}
+	if (!blocks.length) {
+		blocks.push({ type: 'text', text: '' });
+	}
+	return blocks;
+}
+
 export function buildAgentHttpRequest(req: AgentStepRequest): HttpRequest {
 	const base = req.baseUrl.replace(/\/+$/, '');
 	const baseMaxTokens = req.maxTokens ?? DEFAULT_AGENT_MAX_TOKENS;
 	let request: HttpRequest;
 
 	if (req.protocol === 'anthropic') {
-		const thinkingBudget = req.thoughtLevel === 'off' ? undefined : ANTHROPIC_THINKING_BUDGET[req.thoughtLevel];
+		const canUseBudget = supportsAnthropicThinkingBudget(req.model);
+		const thinkingBudget = canUseBudget && req.thoughtLevel !== 'off' ? ANTHROPIC_THINKING_BUDGET[req.thoughtLevel] : undefined;
 		const maxTokens = thinkingBudget ? Math.max(baseMaxTokens, thinkingBudget + 4096) : baseMaxTokens;
 		const anthropicMessages: Array<{ role: 'user' | 'assistant'; content: Array<Record<string, unknown>> }> = [];
 
@@ -150,25 +256,7 @@ export function buildAgentHttpRequest(req: AgentStepRequest): HttpRequest {
 					content: [{ type: 'text', text: msg.text }],
 				});
 			} else if (msg.role === 'assistant') {
-				const blocks: Array<Record<string, unknown>> = [];
-				if (msg.thinking && msg.thinkingSignature) {
-					blocks.push({ type: 'thinking', thinking: msg.thinking, signature: msg.thinkingSignature });
-				}
-				if (msg.text) {
-					blocks.push({ type: 'text', text: msg.text });
-				}
-				for (const call of msg.toolCalls) {
-					blocks.push({
-						type: 'tool_use',
-						id: call.id,
-						name: call.name,
-						input: call.arguments,
-					});
-				}
-				if (!blocks.length) {
-					blocks.push({ type: 'text', text: '' });
-				}
-				anthropicMessages.push({ role: 'assistant', content: blocks });
+				anthropicMessages.push({ role: 'assistant', content: serializeAnthropicAssistantBlocks(msg) });
 			} else {
 				anthropicMessages.push({
 					role: 'user',
@@ -190,6 +278,12 @@ export function buildAgentHttpRequest(req: AgentStepRequest): HttpRequest {
 				break;
 			}
 		}
+
+		const thinkingBody = thinkingBudget
+			? { thinking: { type: 'enabled', budget_tokens: thinkingBudget } }
+			: req.thoughtLevel === 'off'
+				? { thinking: { type: 'disabled' } }
+				: {};
 
 		request = {
 			url: `${base}/v1/messages`,
@@ -213,7 +307,7 @@ export function buildAgentHttpRequest(req: AgentStepRequest): HttpRequest {
 							})),
 						}
 					: {}),
-				thinking: thinkingBudget ? { type: 'enabled', budget_tokens: thinkingBudget } : { type: 'disabled' },
+				...thinkingBody,
 			},
 		};
 	} else {
@@ -234,6 +328,7 @@ export function buildAgentHttpRequest(req: AgentStepRequest): HttpRequest {
 						id: call.id,
 						type: 'function',
 						function: { name: call.name, arguments: call.rawArguments },
+						...(call.extraContent ? { extra_content: call.extraContent } : {}),
 					}));
 				}
 				openaiMessages.push(entry);
@@ -295,27 +390,39 @@ export function buildAgentHttpRequest(req: AgentStepRequest): HttpRequest {
 			}
 		}
 	}
+
+	// Ensure Anthropic `max_tokens` strictly exceeds `thinking.budget_tokens` even if extraBody adjusted either field.
+	if (req.protocol === 'anthropic') {
+		const thinkingObj = request.body.thinking as { type?: unknown; budget_tokens?: unknown } | undefined;
+		if (thinkingObj && thinkingObj.type === 'enabled' && typeof thinkingObj.budget_tokens === 'number') {
+			const currentMax = typeof request.body.max_tokens === 'number' ? request.body.max_tokens : 0;
+			if (currentMax <= thinkingObj.budget_tokens) {
+				request.body.max_tokens = thinkingObj.budget_tokens + 4096;
+			}
+		}
+	}
+
 	return request;
 }
 
-interface AnthropicPendingTool {
-	id: string;
-	name: string;
-	rawJson: string;
-	initialInput?: Record<string, unknown>;
-}
+type AnthropicPendingBlock =
+	| { kind: 'thinking'; text: string; signature: string }
+	| { kind: 'redacted_thinking'; data: string }
+	| { kind: 'text'; text: string }
+	| { kind: 'tool_use'; id: string; name: string; rawJson: string; initialInput?: Record<string, unknown> };
 
 interface OpenAIPendingTool {
 	id: string;
 	name: string;
 	rawJson: string;
 	announced: boolean;
+	extraContent?: Record<string, unknown>;
 }
 
 export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentStepCallbacks = {}): Promise<AgentStepResult> {
 	const signal = callbacks.signal;
 	if (signal?.aborted) {
-		return { message: { role: 'assistant', text: '', toolCalls: [] }, stopReason: 'cancelled' };
+		return { status: 'cancelled', message: { role: 'assistant', text: '', toolCalls: [] }, stopReason: 'cancelled' };
 	}
 
 	const controller = new AbortController();
@@ -335,29 +442,66 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 	let thinking = '';
 	let thinkingSignature = '';
 	let stopReason: AgentStopReason = 'end_turn';
+	let sawAnthropicStopReason = false;
+	let sawAnthropicMessageStop = false;
+	let sawOpenAIFinishReason = false;
 
-	const anthropicTools = new Map<number, AnthropicPendingTool>();
-	const anthropicToolOrder: number[] = [];
+	const anthropicBlocks = new Map<number, AnthropicPendingBlock>();
+	const anthropicBlockOrder: number[] = [];
 	const openaiTools = new Map<number, OpenAIPendingTool>();
 
-	const finalizeMessage = (): Extract<AgentMessage, { role: 'assistant' }> => {
+	const recordAnthropicBlock = (index: number, block: AnthropicPendingBlock) => {
+		if (!anthropicBlocks.has(index)) {
+			anthropicBlockOrder.push(index);
+		}
+		anthropicBlocks.set(index, block);
+	};
+
+	const finalizeMessage = (includeTools: boolean): Extract<AgentMessage, { role: 'assistant' }> => {
 		const toolCalls: AgentToolCall[] = [];
+		const orderedBlocks: AnthropicContentBlock[] = [];
+		const orderedThinking: AnthropicThinkingBlock[] = [];
+
 		if (req.protocol === 'anthropic') {
-			for (const idx of anthropicToolOrder) {
-				const pending = anthropicTools.get(idx);
+			for (const idx of anthropicBlockOrder) {
+				const pending = anthropicBlocks.get(idx);
 				if (!pending) {
 					continue;
 				}
-				const parsed = parseToolArguments(pending.rawJson, pending.initialInput);
-				toolCalls.push({
-					id: pending.id,
-					name: pending.name,
-					arguments: parsed.arguments,
-					rawArguments: parsed.rawArguments,
-					...(parsed.parseError ? { parseError: parsed.parseError } : {}),
-				});
+				if (pending.kind === 'thinking') {
+					if (pending.signature) {
+						const block: AnthropicThinkingBlock = { kind: 'thinking', text: pending.text, signature: pending.signature };
+						orderedThinking.push(block);
+						orderedBlocks.push(block);
+					}
+				} else if (pending.kind === 'redacted_thinking') {
+					if (pending.data) {
+						const block: AnthropicThinkingBlock = { kind: 'redacted_thinking', data: pending.data };
+						orderedThinking.push(block);
+						orderedBlocks.push(block);
+					}
+				} else if (pending.kind === 'text') {
+					if (pending.text) {
+						orderedBlocks.push({ kind: 'text', text: pending.text });
+					}
+				} else if (pending.kind === 'tool_use' && includeTools) {
+					const parsed = parseToolArguments(pending.rawJson, pending.initialInput);
+					toolCalls.push({
+						id: pending.id,
+						name: pending.name,
+						arguments: parsed.arguments,
+						rawArguments: parsed.rawArguments,
+						...(parsed.parseError ? { parseError: parsed.parseError } : {}),
+					});
+					orderedBlocks.push({
+						kind: 'tool_use',
+						id: pending.id,
+						name: pending.name,
+						input: parsed.arguments,
+					});
+				}
 			}
-		} else {
+		} else if (includeTools) {
 			const indices = [...openaiTools.keys()].sort((a, b) => a - b);
 			for (const idx of indices) {
 				const pending = openaiTools.get(idx)!;
@@ -368,6 +512,7 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 					arguments: parsed.arguments,
 					rawArguments: parsed.rawArguments,
 					...(parsed.parseError ? { parseError: parsed.parseError } : {}),
+					...(pending.extraContent ? { extraContent: pending.extraContent } : {}),
 				});
 			}
 		}
@@ -376,6 +521,8 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 			text,
 			...(thinking ? { thinking } : {}),
 			...(thinkingSignature ? { thinkingSignature } : {}),
+			...(orderedThinking.length ? { thinkingBlocks: orderedThinking } : {}),
+			...(orderedBlocks.length ? { anthropicBlocks: orderedBlocks } : {}),
 			toolCalls,
 		};
 	};
@@ -420,7 +567,7 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 						);
 					}
 				} else if (json.type === 'content_block_start') {
-					const index = typeof json.index === 'number' ? json.index : anthropicToolOrder.length;
+					const index = typeof json.index === 'number' ? json.index : anthropicBlockOrder.length;
 					const block = json.content_block as Record<string, unknown> | undefined;
 					if (block?.type === 'tool_use') {
 						const id = typeof block.id === 'string' ? block.id : `toolu_${index}`;
@@ -429,25 +576,63 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 							block.input && typeof block.input === 'object' && !Array.isArray(block.input) && Object.keys(block.input).length > 0
 								? (block.input as Record<string, unknown>)
 								: undefined;
-						anthropicTools.set(index, { id, name, rawJson: '', initialInput });
-						anthropicToolOrder.push(index);
+						recordAnthropicBlock(index, { kind: 'tool_use', id, name, rawJson: '', initialInput });
 						callbacks.onToolCallStart?.({ id, name });
+					} else if (block?.type === 'thinking') {
+						const initialText = typeof block.thinking === 'string' ? block.thinking : '';
+						const initialSig = typeof block.signature === 'string' ? block.signature : '';
+						recordAnthropicBlock(index, { kind: 'thinking', text: initialText, signature: initialSig });
+						if (initialText) {
+							thinking += initialText;
+							callbacks.onThoughtDelta?.(initialText);
+						}
+						if (initialSig) {
+							thinkingSignature = initialSig;
+						}
+					} else if (block?.type === 'redacted_thinking') {
+						const data = typeof block.data === 'string' ? block.data : '';
+						recordAnthropicBlock(index, { kind: 'redacted_thinking', data });
+					} else if (block?.type === 'text') {
+						const initialText = typeof block.text === 'string' ? block.text : '';
+						recordAnthropicBlock(index, { kind: 'text', text: initialText });
+						if (initialText) {
+							text += initialText;
+							callbacks.onTextDelta?.(initialText);
+						}
 					}
 				} else if (json.type === 'content_block_delta') {
 					const index = typeof json.index === 'number' ? json.index : 0;
 					const delta = json.delta as Record<string, unknown> | undefined;
 					if (delta?.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
 						text += delta.text;
+						const existing = anthropicBlocks.get(index);
+						if (existing?.kind === 'text') {
+							existing.text += delta.text;
+						} else {
+							recordAnthropicBlock(index, { kind: 'text', text: delta.text });
+						}
 						callbacks.onTextDelta?.(delta.text);
 					} else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking) {
 						thinking += delta.thinking;
+						const existing = anthropicBlocks.get(index);
+						if (existing?.kind === 'thinking') {
+							existing.text += delta.thinking;
+						} else {
+							recordAnthropicBlock(index, { kind: 'thinking', text: delta.thinking, signature: '' });
+						}
 						callbacks.onThoughtDelta?.(delta.thinking);
 					} else if (delta?.type === 'signature_delta' && typeof delta.signature === 'string') {
 						thinkingSignature += delta.signature;
+						const existing = anthropicBlocks.get(index);
+						if (existing?.kind === 'thinking') {
+							existing.signature += delta.signature;
+						} else {
+							recordAnthropicBlock(index, { kind: 'thinking', text: '', signature: delta.signature });
+						}
 					} else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
-						const tool = anthropicTools.get(index);
-						if (tool) {
-							tool.rawJson += delta.partial_json;
+						const existing = anthropicBlocks.get(index);
+						if (existing?.kind === 'tool_use') {
+							existing.rawJson += delta.partial_json;
 						}
 					}
 				} else if (json.type === 'message_delta') {
@@ -456,15 +641,20 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 					if (msgUsage) {
 						Object.assign(usage, known({ output: count(msgUsage.output_tokens) }));
 					}
-					if (delta?.stop_reason === 'tool_use') {
-						stopReason = 'tool_use';
-					} else if (delta?.stop_reason === 'max_tokens') {
-						stopReason = 'max_tokens';
-					} else if (delta?.stop_reason === 'refusal') {
-						stopReason = 'refusal';
-					} else if (delta?.stop_reason === 'end_turn') {
-						stopReason = 'end_turn';
+					if (typeof delta?.stop_reason === 'string' && delta.stop_reason.length > 0) {
+						sawAnthropicStopReason = true;
+						if (delta.stop_reason === 'tool_use') {
+							stopReason = 'tool_use';
+						} else if (delta.stop_reason === 'max_tokens') {
+							stopReason = 'max_tokens';
+						} else if (delta.stop_reason === 'refusal') {
+							stopReason = 'refusal';
+						} else if (delta.stop_reason === 'end_turn') {
+							stopReason = 'end_turn';
+						}
 					}
+				} else if (json.type === 'message_stop') {
+					sawAnthropicMessageStop = true;
 				}
 			} else {
 				if (event.data === '[DONE]') {
@@ -485,6 +675,7 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 									index?: number;
 									id?: string;
 									function?: { name?: string; arguments?: string };
+									extra_content?: Record<string, unknown>;
 								}>;
 							};
 							finish_reason?: string | null;
@@ -524,6 +715,13 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 							if (typeof callDelta.function?.arguments === 'string') {
 								pending.rawJson += callDelta.function.arguments;
 							}
+							if (
+								callDelta.extra_content &&
+								typeof callDelta.extra_content === 'object' &&
+								!Array.isArray(callDelta.extra_content)
+							) {
+								pending.extraContent = mergeRecord(pending.extraContent, callDelta.extra_content);
+							}
 							if (!pending.announced && pending.name) {
 								pending.announced = true;
 								callbacks.onToolCallStart?.({ id: pending.id || `call_${index}`, name: pending.name });
@@ -531,7 +729,8 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 						}
 					}
 				}
-				if (choice?.finish_reason) {
+				if (typeof choice?.finish_reason === 'string' && choice.finish_reason.length > 0) {
+					sawOpenAIFinishReason = true;
 					if (choice.finish_reason === 'tool_calls') {
 						stopReason = 'tool_use';
 					} else if (choice.finish_reason === 'length') {
@@ -567,7 +766,8 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 				usage.outputEstimated = true;
 			}
 			return {
-				message: finalizeMessage(),
+				status: 'cancelled',
+				message: finalizeMessage(false),
 				stopReason: 'cancelled',
 				usage: answered ? usage : undefined,
 			};
@@ -586,13 +786,29 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 			usage.outputEstimated = true;
 		}
 		return {
-			message: finalizeMessage(),
+			status: 'cancelled',
+			message: finalizeMessage(false),
 			stopReason: 'cancelled',
 			usage: answered ? usage : undefined,
 		};
 	}
 
-	const message = finalizeMessage();
+	const terminated = req.protocol === 'anthropic' ? sawAnthropicStopReason && sawAnthropicMessageStop : sawOpenAIFinishReason;
+	if (!terminated) {
+		if (answered && usage.input !== undefined && usage.output === undefined) {
+			usage.output = estimateTokens(text + thinking);
+			usage.outputEstimated = true;
+		}
+		return {
+			status: 'error',
+			error: 'Stream ended before receiving a terminal stop event',
+			message: finalizeMessage(false),
+			stopReason: 'error',
+			usage: answered ? usage : undefined,
+		};
+	}
+
+	const message = finalizeMessage(true);
 	if (message.toolCalls.length > 0 && stopReason === 'end_turn') {
 		stopReason = 'tool_use';
 	}
@@ -600,5 +816,5 @@ export async function streamAgentStep(req: AgentStepRequest, callbacks: AgentSte
 		usage.output = estimateTokens(text + thinking);
 		usage.outputEstimated = true;
 	}
-	return { message, stopReason, usage: answered ? usage : undefined };
+	return { status: 'ok', message, stopReason, usage: answered ? usage : undefined };
 }

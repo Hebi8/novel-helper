@@ -10,14 +10,19 @@ import { SNAPSHOT_DIR } from './snapshot';
 const OWN_FOLDER = '.novel-helper';
 
 function splitAbsolute(input: string): { root: string; parts: string[] } | undefined {
-	const normalized = input.replace(/\\/g, '/');
-	const drive = /^[A-Za-z]:\//.exec(normalized);
+	const isWindows = /^[A-Za-z]:[\\/]/.test(input) || /^\\\\/.test(input);
+	const normalized = isWindows ? input.replace(/\\/g, '/') : input;
+	const drive = isWindows ? /^[A-Za-z]:\//.exec(normalized) : null;
+	const unc = isWindows && !drive ? /^\/\/[^/]+\/[^/]+(?:\/|$)/.exec(normalized) : null;
 	let root: string;
 	let rest: string;
 	if (drive) {
 		root = drive[0].toLowerCase();
 		rest = normalized.slice(drive[0].length);
-	} else if (normalized.startsWith('/')) {
+	} else if (unc) {
+		root = unc[0].replace(/\/?$/, '/').toLowerCase();
+		rest = normalized.slice(unc[0].length);
+	} else if (!isWindows && normalized.startsWith('/')) {
 		root = '/';
 		rest = normalized.slice(1);
 	} else {

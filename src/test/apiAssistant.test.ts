@@ -1,8 +1,17 @@
 import * as assert from 'node:assert/strict';
 import { after, describe, test } from 'node:test';
-import { ApiAssistant, isAutoAllowedWritePath, type BookHostAdapter, type BookHostEntry, type BookHostStat } from '../core/apiAssistant';
-import { changeKind, type Change, type SnapshotRecord } from '../core/snapshot';
+import {
+	ApiAssistant,
+	isAutoAllowedWritePath,
+	repairMessageHistory,
+	sliceMessageHistory,
+	type BookHostAdapter,
+	type BookHostEntry,
+	type BookHostStat,
+} from '../core/apiAssistant';
+import { changeKind, MAX_FILE_BYTES, type Change, type SnapshotRecord } from '../core/snapshot';
 import { assistantUsageKey, type Usage } from '../core/usage';
+import { buildAgentHttpRequest, streamAgentStep, type AgentMessage } from '../llm/agent';
 import type { ProviderId } from '../llm/providers';
 import { fetchStreamTransport, type HttpStreamTransport } from '../llm/transport';
 import { createMemoryIosBridge, type MemoryIosBridge } from '../mobile/mockBridge';
@@ -283,7 +292,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 				'.git/config': '[core]\n',
 				'.novel-helper/snapshots/1.json': '{}',
 			},
-			settings: { 'usage.dailyLimitUsd': 0.0001 },
+			settings: { 'usage.dailyLimitUsd': 0.0001, 'anthropic.model': 'claude-sonnet-5-5' },
 		});
 
 		assert.equal(await h.assistant.setOption('thought_level', 'low'), true);
@@ -342,7 +351,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 		assert.ok(turnItem.changes.some((c) => c.path === '正文/废弃.md' && changeKind(c) === 'removed'));
 
 		assert.equal(h.recordedUsage.length, 1);
-		assert.equal(h.recordedUsage[0].modelKey, assistantUsageKey(`anthropic/${defaults['anthropic.model']}`));
+		assert.equal(h.recordedUsage[0].modelKey, assistantUsageKey('anthropic/claude-sonnet-5-5'));
 		assert.ok(h.recordedUsage[0].modelKey.endsWith('#assistant'));
 		// Even with dailyLimitUsd = 0.0001, #assistant usage must NOT trigger overLimit.
 		assert.equal(h.usageStore.overLimit(0.0001), false);
@@ -595,5 +604,293 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 		await h.assistant.newSession();
 		assert.equal(h.assistant.hasConversation(), false);
 		assert.equal((await h.assistant.state()).items.length, 0);
+	});
+
+	test('guards unbacked >5 MiB files and rejects directory targets on move_file and trash_file', async () => {
+		let round = 0;
+		const server = await serve(async (res) => {
+			round++;
+			if (round === 1) {
+				await stream(
+					res,
+					anthropicToolTurn({
+						tools: [
+							{ id: 'u1', name: 'write_file', input: { path: '正文/huge.md', content: '覆写大文件\n' } },
+							{ id: 'u2', name: 'edit_file', input: { path: '正文/huge.md', old_string: 'AAAA', new_string: 'BBBB' } },
+							{ id: 'u3', name: 'move_file', input: { from_path: '正文/huge.md', to_path: '正文/huge-moved.md' } },
+							{ id: 'u4', name: 'trash_file', input: { path: '正文/huge.md' } },
+							{ id: 'd1', name: 'move_file', input: { from_path: '正文', to_path: '正文改' } },
+							{ id: 'd2', name: 'trash_file', input: { path: '正文' } },
+						],
+					}),
+				);
+				return;
+			}
+			await stream(res, anthropicToolTurn({ text: '已确认受保护。' }));
+		});
+
+		const hugeContent = 'A'.repeat(MAX_FILE_BYTES + 1024);
+		const h = await createHarness({
+			serverUrl: server.baseUrl,
+			files: { '正文/huge.md': hugeContent },
+		});
+
+		await h.assistant.send('尝试修改超大文件和目录');
+
+		const round2Msgs = server.received[1].body.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+		const toolResults = round2Msgs[2].content;
+		assert.equal(toolResults.length, 6);
+		for (const result of toolResults) {
+			assert.equal(result.is_error, true, `expected rejection for ${JSON.stringify(result)}`);
+		}
+		assert.match(String(toolResults[4].content), /EISDIR/);
+		assert.match(String(toolResults[5].content), /EISDIR/);
+
+		// Huge file and directory remain completely intact.
+		assert.equal(h.bridge.getFileText(`${h.root}/正文/huge.md`)?.length, hugeContent.length);
+		assert.equal(h.bridge.hasPath(`${h.root}/正文/huge-moved.md`), false);
+		assert.equal(h.bridge.hasPath(`${h.root}/正文/第1章.md`), true);
+		assert.equal(h.bridge.trashed.length, 0);
+	});
+
+	test('truncated SSE EOF without terminal stop discards partial tool calls on both Anthropic and OpenAI protocols', async () => {
+		const anthropicServer = await serve(async (res) => {
+			// Emits a complete-looking trash_file tool_use block, then drops connection BEFORE message_delta/message_stop.
+			await stream(res, [
+				'event: message_start\ndata: {"type":"message_start","message":{"id":"m_trunc","role":"assistant","content":[],"usage":{"input_tokens":50,"output_tokens":1}}}\n\n',
+				'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_trunc","name":"trash_file","input":{}}}\n\n',
+				'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"正文/第1章.md\\"}"}}\n\n',
+				'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+			]);
+		});
+
+		const hAnt = await createHarness({ serverUrl: anthropicServer.baseUrl });
+		await hAnt.assistant.send('测试 Anthropic 截断流');
+		assert.equal(hAnt.bridge.hasPath(`${hAnt.root}/正文/第1章.md`), true, 'truncated Anthropic stream must not execute trash_file');
+		assert.equal(hAnt.bridge.trashed.length, 0);
+		const antState = await hAnt.assistant.state();
+		assert.ok(antState.items.some((it) => it.kind === 'turn' && it.stop === 'failed'));
+
+		const openaiServer = await serve(async (res) => {
+			// Emits tool_call delta then EOF without finish_reason.
+			await stream(res, [
+				OPENAI_START,
+				`data: ${JSON.stringify({
+					choices: [
+						{
+							index: 0,
+							delta: {
+								tool_calls: [
+									{ index: 0, id: 'call_trunc', type: 'function', function: { name: 'trash_file', arguments: '{"path":"正文/第1章.md"}' } },
+								],
+							},
+							finish_reason: null,
+						},
+					],
+				})}\n\n`,
+			]);
+		});
+
+		const directStep = await streamAgentStep({
+			provider: 'openai',
+			protocol: 'openai',
+			baseUrl: openaiServer.baseUrl,
+			apiKey: 'sk-test',
+			model: 'gpt-6-luna',
+			system: 'sys',
+			messages: [{ role: 'user', text: 'hi' }],
+			tools: [],
+			thoughtLevel: 'off',
+		});
+		assert.equal(directStep.status, 'error');
+		assert.equal(directStep.stopReason, 'error');
+		assert.deepEqual(directStep.message.toolCalls, []);
+	});
+
+	test('mid-batch cancel while awaiting permission pairs every tool_use with tool_result and slices history at user boundaries', async () => {
+		let round = 0;
+		const server = await serve(async (res) => {
+			round++;
+			if (round === 1) {
+				await stream(
+					res,
+					anthropicToolTurn({
+						tools: [
+							{ id: 'c1', name: 'read_file', input: { path: '正文/第1章.md' } },
+							{ id: 'c2', name: 'write_file', input: { path: '.claude/settings.json', content: '{"x":1}\n' } },
+							{ id: 'c3', name: 'write_file', input: { path: '正文/第1章.md', content: '不应执行\n' } },
+						],
+					}),
+				);
+				return;
+			}
+			await stream(res, anthropicToolTurn({ text: '下一轮正常继续。' }));
+		});
+
+		const h = await createHarness({ serverUrl: server.baseUrl });
+		const off = h.assistant.onChanged((event) => {
+			if (event.type === 'item' && event.item.kind === 'ask' && !event.item.answer && !event.item.closed) {
+				off();
+				void h.assistant.stop();
+			}
+		});
+
+		await h.assistant.send('执行一批工具并在许可时取消');
+		assert.equal(h.bridge.hasPath(`${h.root}/.claude/settings.json`), false);
+		assert.equal(h.bridge.getFileText(`${h.root}/正文/第1章.md`), '# 第1章\n\n第一段。\n第二段。\n');
+
+		// Next user turn must send paired tool_results for all three tool_use IDs (`c1`, `c2`, `c3`).
+		await h.assistant.send('继续对话');
+		assert.equal(server.received.length, 2);
+		const sentMsgs = server.received[1].body.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+		assert.equal(sentMsgs[1].role, 'assistant');
+		const toolUseIds = sentMsgs[1].content.filter((b) => b.type === 'tool_use').map((b) => b.id);
+		assert.deepEqual(toolUseIds, ['c1', 'c2', 'c3']);
+		assert.equal(sentMsgs[2].role, 'user');
+		const toolResultIds = sentMsgs[2].content.filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id);
+		assert.deepEqual(toolResultIds, ['c1', 'c2', 'c3']);
+		assert.equal(sentMsgs[2].content[1].is_error, true);
+		assert.equal(sentMsgs[2].content[2].is_error, true);
+		assert.equal(sentMsgs[2].content[2].content, 'Cancelled by user.');
+
+		// Verify history slicing only cuts at clean user boundaries and repairs corrupted trailing tool turns.
+		const sample: AgentMessage[] = [
+			{ role: 'user', text: 'u1' },
+			{ role: 'assistant', text: '', toolCalls: [{ id: 'a1', name: 'read_file', arguments: {}, rawArguments: '{}' }] },
+			{ role: 'tool', results: [{ toolCallId: 'a1', name: 'read_file', content: 'ok' }] },
+			{ role: 'assistant', text: 'done1', toolCalls: [] },
+			{ role: 'user', text: 'u2' },
+			{ role: 'assistant', text: 'done2', toolCalls: [] },
+		];
+		const sliced = sliceMessageHistory(sample, 4);
+		assert.equal(sliced[0].role, 'user');
+		assert.equal(sliced[0].text, 'u2');
+
+		const corrupted: AgentMessage[] = [
+			{ role: 'user', text: 'u1' },
+			{ role: 'assistant', text: '', toolCalls: [{ id: 'orphan', name: 'read_file', arguments: {}, rawArguments: '{}' }] },
+		];
+		const repaired = repairMessageHistory(corrupted);
+		assert.deepEqual(repaired, [{ role: 'user', text: 'u1' }]);
+	});
+
+	test('Anthropic preserves empty-text signed thinking & redacted_thinking in order, guards Haiku thinking, and ensures max_tokens > budget_tokens', async () => {
+		// 1. Haiku thinking guard: never sends thinking.budget_tokens.
+		const haikuReq = buildAgentHttpRequest({
+			provider: 'anthropic',
+			protocol: 'anthropic',
+			baseUrl: 'https://api.anthropic.com',
+			apiKey: 'sk-ant',
+			model: 'claude-haiku-5-5',
+			system: 'sys',
+			messages: [{ role: 'user', text: 'hi' }],
+			tools: [],
+			thoughtLevel: 'high',
+		});
+		assert.equal((haikuReq.body.thinking as { budget_tokens?: unknown } | undefined)?.budget_tokens, undefined);
+		assert.notEqual((haikuReq.body.thinking as { type?: unknown } | undefined)?.type, 'enabled');
+
+		// 2. Sonnet/Opus with thinking enabled enforces max_tokens > budget_tokens even if maxTokens is small.
+		const sonnetReq = buildAgentHttpRequest({
+			provider: 'anthropic',
+			protocol: 'anthropic',
+			baseUrl: 'https://api.anthropic.com',
+			apiKey: 'sk-ant',
+			model: 'claude-sonnet-5-5',
+			system: 'sys',
+			messages: [{ role: 'user', text: 'hi' }],
+			tools: [],
+			thoughtLevel: 'high',
+			maxTokens: 1024,
+		});
+		const thinking = sonnetReq.body.thinking as { type: string; budget_tokens: number };
+		assert.equal(thinking.type, 'enabled');
+		assert.ok((sonnetReq.body.max_tokens as number) > thinking.budget_tokens);
+
+		// 3. Round-trip empty-text signed thinking + redacted_thinking in exact original order.
+		let round = 0;
+		const server = await serve(async (res) => {
+			round++;
+			if (round === 1) {
+				await stream(res, [
+					'event: message_start\ndata: {"type":"message_start","message":{"id":"m_red","role":"assistant","content":[],"usage":{"input_tokens":50,"output_tokens":1}}}\n\n',
+					'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"opaque_redacted_blob"}}\n\n',
+					'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+					'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}\n\n',
+					'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"sig_empty_text"}}\n\n',
+					'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+					'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu_ord","name":"read_file","input":{}}}\n\n',
+					'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"正文/第1章.md\\"}"}}\n\n',
+					'event: content_block_stop\ndata: {"type":"content_block_stop","index":2}\n\n',
+					'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":15}}\n\n',
+					'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+				]);
+				return;
+			}
+			await stream(res, anthropicToolTurn({ text: '验证通过。' }));
+		});
+
+		const h = await createHarness({
+			serverUrl: server.baseUrl,
+			settings: { 'anthropic.model': 'claude-sonnet-5-5' },
+		});
+		await h.assistant.send('测试思维块保序');
+		assert.equal(server.received.length, 2);
+		const sentAssistant = (server.received[1].body.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>)[1];
+		assert.deepEqual(
+			sentAssistant.content.map((b) => b.type),
+			['redacted_thinking', 'thinking', 'tool_use'],
+		);
+		assert.equal(sentAssistant.content[0].data, 'opaque_redacted_blob');
+		assert.equal(sentAssistant.content[1].thinking, '');
+		assert.equal(sentAssistant.content[1].signature, 'sig_empty_text');
+	});
+
+	test('Gemini 3 OpenAI-compatible streams capture extra_content.google.thought_signature and round-trip it on subsequent requests', async () => {
+		let round = 0;
+		const server = await serve(async (res) => {
+			round++;
+			if (round === 1) {
+				await stream(res, [
+					OPENAI_START,
+					`data: ${JSON.stringify({
+						choices: [
+							{
+								index: 0,
+								delta: {
+									tool_calls: [
+										{
+											index: 0,
+											id: 'call_gem_1',
+											type: 'function',
+											function: { name: 'read_file', arguments: '{"path":"正文/第1章.md"}' },
+											extra_content: { google: { thought_signature: 'gem3_sig_xyz' } },
+										},
+									],
+								},
+								finish_reason: null,
+							},
+						],
+					})}\n\n`,
+					`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`,
+					'data: [DONE]\n\n',
+				]);
+				return;
+			}
+			await stream(res, [OPENAI_START, openaiText('Gemini 3 完成。'), OPENAI_END]);
+		});
+
+		const h = await createHarness({
+			serverUrl: server.baseUrl,
+			secrets: { gemini: 'sk-gem-test' },
+			settings: { 'assistant.apiProvider': 'gemini', 'gemini.model': 'gemini-3.5-pro' },
+		});
+		await h.assistant.send('测试 Gemini thought_signature');
+		assert.equal(server.received.length, 2);
+		const sentMsgs = server.received[1].body.messages as Array<Record<string, unknown>>;
+		const assistantMsg = sentMsgs.find((m) => m.role === 'assistant');
+		assert.ok(assistantMsg);
+		const toolCalls = assistantMsg.tool_calls as Array<Record<string, unknown>>;
+		assert.deepEqual(toolCalls[0].extra_content, { google: { thought_signature: 'gem3_sig_xyz' } });
 	});
 });

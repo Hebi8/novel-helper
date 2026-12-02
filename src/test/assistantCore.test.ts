@@ -153,6 +153,15 @@ describe('which requests go through unasked', () => {
 		assert.equal(locate(story, path.resolve('/books/雾港2/正文/第1章.md')), 'outside');
 		assert.equal(locate(story, path.resolve('/books/other.md')), 'outside');
 		assert.equal(locate(story, story), 'outside');
+		// POSIX paths treat backslash as a literal filename character, while Windows paths normalize separators.
+		assert.equal(locate('/books/雾港', '/books/雾港/正文/a\\b.md'), 'inside');
+		assert.equal(locate('/books/雾港', '/books/雾港/.git\\config'), 'inside');
+		assert.equal(locate('/books/雾港', '/books/雾港/正文/..\\..\\etc\\passwd'), 'inside');
+		assert.equal(locate('C:\\books\\story', 'C:\\books\\story\\chapters\\ch1.md'), 'inside');
+		assert.equal(locate('C:\\books\\story', 'C:\\books\\story\\.git\\config'), 'hidden');
+		assert.equal(locate('C:\\books\\story', 'C:\\books\\story\\..\\other.md'), 'outside');
+		assert.equal(locate('\\\\server\\share\\story', '\\\\server\\share\\story\\ch1.md'), 'inside');
+		assert.equal(locate('\\\\server\\share\\story', '\\\\server\\other\\story\\ch1.md'), 'outside');
 	});
 
 	test('reading and changing files of the story goes through; the rest is asked about', () => {

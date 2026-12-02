@@ -5,7 +5,7 @@
 import { editorContextBlock, revertNote, workspaceBrief, type EditorContext } from './assistantBrief';
 import { comparePaths } from './naturalSort';
 import type { StoryNames } from './scaffold';
-import { skipsFolder, titleOf, type Change, type SnapshotRecord } from './snapshot';
+import { MAX_FILE_BYTES, skipsFolder, titleOf, type Change, type Manifest, type SnapshotRecord } from './snapshot';
 import { leadsOut } from './story';
 import { Transcript, type AskOption, type Item } from './transcript';
 import { assistantUsageKey, costOf, ratesFor, type Usage } from './usage';
@@ -352,6 +352,104 @@ function resolveDefaultModelTarget(settings: Settings): { provider: ProviderId; 
 	return { provider, model };
 }
 
+export function repairMessageHistory(messages: readonly AgentMessage[]): AgentMessage[] {
+	const repaired: AgentMessage[] = [];
+	let i = 0;
+	while (i < messages.length) {
+		const msg = messages[i];
+		if (!msg || typeof msg !== 'object') {
+			i++;
+			continue;
+		}
+		if (msg.role === 'user') {
+			repaired.push(msg);
+			i++;
+			continue;
+		}
+		if (repaired.length === 0) {
+			i++;
+			continue;
+		}
+		if (msg.role === 'assistant') {
+			const calls = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
+			if (!calls.length) {
+				repaired.push(msg);
+				i++;
+				continue;
+			}
+			const next = messages[i + 1];
+			if (next && next.role === 'tool' && Array.isArray(next.results)) {
+				const validCallIds = new Set(calls.map((c) => c.id));
+				const seen = new Set<string>();
+				const paired: AgentToolResult[] = [];
+				for (const res of next.results) {
+					if (validCallIds.has(res.toolCallId) && !seen.has(res.toolCallId)) {
+						seen.add(res.toolCallId);
+						paired.push(res);
+					}
+				}
+				if (seen.size === validCallIds.size) {
+					repaired.push(msg, { role: 'tool', results: paired });
+				} else if (i + 2 < messages.length) {
+					for (const call of calls) {
+						if (!seen.has(call.id)) {
+							paired.push({
+								toolCallId: call.id,
+								name: call.name,
+								content: 'Cancelled by user.',
+								isError: true,
+							});
+						}
+					}
+					repaired.push(msg, { role: 'tool', results: paired });
+				}
+				// If corrupted partially paired tool turn is trailing at end, drop it.
+				i += 2;
+				continue;
+			}
+			if (i + 1 >= messages.length) {
+				// Drop corrupted trailing assistant(toolCalls) without matching tool_result.
+				i++;
+				continue;
+			}
+			repaired.push(msg, {
+				role: 'tool',
+				results: calls.map((call) => ({
+					toolCallId: call.id,
+					name: call.name,
+					content: 'Cancelled by user.',
+					isError: true,
+				})),
+			});
+			i++;
+			continue;
+		}
+		// Drop orphaned tool message without preceding assistant(toolCalls).
+		i++;
+	}
+	return repaired;
+}
+
+export function sliceMessageHistory(messages: readonly AgentMessage[], maxMessages = KEPT_MESSAGES): AgentMessage[] {
+	const clean = repairMessageHistory(messages);
+	if (clean.length <= maxMessages) {
+		return clean;
+	}
+	const targetStart = clean.length - maxMessages;
+	let start = targetStart;
+	while (start < clean.length && clean[start].role !== 'user') {
+		start++;
+	}
+	if (start < clean.length) {
+		return clean.slice(start);
+	}
+	let back = targetStart;
+	while (back > 0 && clean[back].role !== 'user') {
+		back--;
+	}
+	return clean.slice(back);
+}
+
 export class ApiAssistant implements AssistantAPI {
 	private transcript = new Transcript();
 	private messages: AgentMessage[] = [];
@@ -393,7 +491,7 @@ export class ApiAssistant implements AssistantAPI {
 			try {
 				const parsed = JSON.parse(raw) as Partial<SavedApiSession>;
 				this.persisted = true;
-				this.messages = Array.isArray(parsed.messages) ? parsed.messages : [];
+				this.messages = Array.isArray(parsed.messages) ? repairMessageHistory(parsed.messages) : [];
 				this.notes = Array.isArray(parsed.notes) ? parsed.notes : [];
 				this.transcript = new Transcript(Array.isArray(parsed.items) ? parsed.items : []);
 				for (const item of this.transcript.items) {
@@ -602,7 +700,7 @@ export class ApiAssistant implements AssistantAPI {
 
 	private save(): Promise<void> {
 		const saved: SavedApiSession = {
-			messages: this.messages.slice(-KEPT_MESSAGES),
+			messages: sliceMessageHistory(this.messages, KEPT_MESSAGES),
 			items: this.transcript.kept(),
 			notes: this.notes,
 		};
@@ -709,7 +807,37 @@ export class ApiAssistant implements AssistantAPI {
 		return results.sort(comparePaths);
 	}
 
-	private async executeTool(call: AgentToolCall, signal: AbortSignal): Promise<{ content: string; isError?: boolean; mutatedPaths: string[] }> {
+	private assertExistingFileBacked(
+		rel: string,
+		st: BookHostStat,
+		baselineFiles: Readonly<Manifest>,
+		turnCreated: ReadonlySet<string>,
+	): void {
+		if (!st.exists) {
+			return;
+		}
+		if (st.isSymbolicLink) {
+			throw new Error(zh.renameLink);
+		}
+		if (st.isDirectory) {
+			throw new Error(`EISDIR: ${rel} is a directory; this tool only operates on regular files.`);
+		}
+		if (!st.isFile) {
+			throw new Error(`${rel} is not a regular file.`);
+		}
+		if (!(rel in baselineFiles) && !turnCreated.has(rel)) {
+			throw new Error(
+				`Cannot modify ${rel}: existing file is not backed up in the turn snapshot (exceeds 5 MiB limit or binary/untracked).`,
+			);
+		}
+	}
+
+	private async executeTool(
+		call: AgentToolCall,
+		signal: AbortSignal,
+		baselineFiles: Readonly<Manifest>,
+		turnCreated: Set<string>,
+	): Promise<{ content: string; isError?: boolean; mutatedPaths: string[] }> {
 		if (call.parseError) {
 			return { content: `Invalid tool arguments JSON: ${call.parseError}`, isError: true, mutatedPaths: [] };
 		}
@@ -822,17 +950,27 @@ export class ApiAssistant implements AssistantAPI {
 					}
 					const rel = normalizeBookRelPath(rawPath, false);
 					await this.ensureNoSymlinkInPath(rel);
+					const st = await this.adapter.stat(rel);
+					this.assertExistingFileBacked(rel, st, baselineFiles, turnCreated);
 					await this.ensureWriteAllowed(`write_file ${rel}`, [rel], signal);
 
 					const incoming = parseLineEndings(content);
 					const existingBytes = await this.adapter.readBytes(rel);
 					let targetEnding: LineEnding = incoming.lineEnding;
 					if (existingBytes !== undefined) {
+						if ((!(rel in baselineFiles) && !turnCreated.has(rel)) || existingBytes.byteLength > MAX_FILE_BYTES) {
+							throw new Error(
+								`Cannot modify ${rel}: existing file is not backed up in the turn snapshot (exceeds 5 MiB limit or binary/untracked).`,
+							);
+						}
 						const existingRaw = decodeUtf8Strict(existingBytes);
 						targetEnding = parseLineEndings(existingRaw).lineEnding;
 					}
 					const outText = incoming.text.replaceAll('\n', targetEnding);
 					await this.adapter.writeTextAtomic(rel, outText);
+					if (!(rel in baselineFiles)) {
+						turnCreated.add(rel);
+					}
 					return { content: `Wrote ${rel} (${incoming.text.length} chars).`, mutatedPaths: [rel] };
 				}
 
@@ -846,11 +984,21 @@ export class ApiAssistant implements AssistantAPI {
 					}
 					const rel = normalizeBookRelPath(rawPath, false);
 					await this.ensureNoSymlinkInPath(rel);
+					const st = await this.adapter.stat(rel);
+					if (!st.exists) {
+						return { content: m.fileMissing, isError: true, mutatedPaths: [] };
+					}
+					this.assertExistingFileBacked(rel, st, baselineFiles, turnCreated);
 					await this.ensureWriteAllowed(`edit_file ${rel}`, [rel], signal);
 
 					const existingBytes = await this.adapter.readBytes(rel);
 					if (existingBytes === undefined) {
 						return { content: m.fileMissing, isError: true, mutatedPaths: [] };
+					}
+					if (existingBytes.byteLength > MAX_FILE_BYTES) {
+						throw new Error(
+							`Cannot modify ${rel}: existing file is not backed up in the turn snapshot (exceeds 5 MiB limit or binary/untracked).`,
+						);
 					}
 					const existingRaw = decodeUtf8Strict(existingBytes);
 					const doc = parseLineEndings(existingRaw);
@@ -894,8 +1042,21 @@ export class ApiAssistant implements AssistantAPI {
 					const to = normalizeBookRelPath(rawTo, false);
 					await this.ensureNoSymlinkInPath(from);
 					await this.ensureNoSymlinkInPath(to);
+					const fromSt = await this.adapter.stat(from);
+					if (!fromSt.exists) {
+						return { content: m.fileMissing, isError: true, mutatedPaths: [] };
+					}
+					this.assertExistingFileBacked(from, fromSt, baselineFiles, turnCreated);
+					const toSt = await this.adapter.stat(to);
+					if (toSt.exists) {
+						return { content: zh.fileExists, isError: true, mutatedPaths: [] };
+					}
 					await this.ensureWriteAllowed(`move_file ${from} → ${to}`, [from, to], signal);
 					await this.adapter.moveExclusive(from, to);
+					turnCreated.delete(from);
+					if (!(to in baselineFiles)) {
+						turnCreated.add(to);
+					}
 					return { content: `Moved ${from} → ${to}.`, mutatedPaths: [from, to] };
 				}
 
@@ -903,12 +1064,14 @@ export class ApiAssistant implements AssistantAPI {
 					const rawPath = typeof args.path === 'string' ? args.path : '';
 					const rel = normalizeBookRelPath(rawPath, false);
 					await this.ensureNoSymlinkInPath(rel);
-					await this.ensureWriteAllowed(`trash_file ${rel}`, [rel], signal);
 					const st = await this.adapter.stat(rel);
 					if (!st.exists) {
 						return { content: m.fileMissing, isError: true, mutatedPaths: [] };
 					}
+					this.assertExistingFileBacked(rel, st, baselineFiles, turnCreated);
+					await this.ensureWriteAllowed(`trash_file ${rel}`, [rel], signal);
 					await this.adapter.trash(rel);
+					turnCreated.delete(rel);
 					return { content: `Moved ${rel} to trash.`, mutatedPaths: [rel] };
 				}
 
@@ -1008,6 +1171,7 @@ export class ApiAssistant implements AssistantAPI {
 		const turnUsage: Usage = {};
 		let anyUsage = false;
 		const mutatedPaths = new Set<string>();
+		const turnCreatedPaths = new Set<string>();
 
 		try {
 			for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
@@ -1067,8 +1231,13 @@ export class ApiAssistant implements AssistantAPI {
 				if (addUsage(turnUsage, step.usage)) {
 					anyUsage = true;
 				}
-				if (step.stopReason === 'cancelled' || this.stopped || this.disposed || abort.signal.aborted) {
+				if (step.status === 'cancelled' || step.stopReason === 'cancelled' || this.stopped || this.disposed || abort.signal.aborted) {
 					stop = 'cancelled';
+					break;
+				}
+				if (step.status === 'error' || step.stopReason === 'error') {
+					stop = 'failed';
+					this.notice('error', m.failure(step.error ?? 'Stream interrupted before completion'));
 					break;
 				}
 
@@ -1080,45 +1249,68 @@ export class ApiAssistant implements AssistantAPI {
 				}
 
 				const results: AgentToolResult[] = [];
-				for (const call of step.message.toolCalls) {
-					if (this.stopped || this.disposed || abort.signal.aborted) {
-						stop = 'cancelled';
-						break;
-					}
-					const paths = toolPathsOf(call);
-					const startIdx = this.transcript.apply({
-						sessionUpdate: 'tool_call_update',
-						toolCallId: call.id,
-						title: toolTitleOf(call),
-						kind: toolKindOf(call.name) as 'read' | 'edit' | 'delete' | 'move' | 'search' | 'other',
-						status: 'in_progress',
-						locations: paths.map((p) => ({ path: p })),
-					});
-					if (startIdx !== undefined) {
-						this.show(startIdx);
-					}
+				try {
+					for (const call of step.message.toolCalls) {
+						if (this.stopped || this.disposed || abort.signal.aborted) {
+							stop = 'cancelled';
+							break;
+						}
+						const paths = toolPathsOf(call);
+						const startIdx = this.transcript.apply({
+							sessionUpdate: 'tool_call_update',
+							toolCallId: call.id,
+							title: toolTitleOf(call),
+							kind: toolKindOf(call.name) as 'read' | 'edit' | 'delete' | 'move' | 'search' | 'other',
+							status: 'in_progress',
+							locations: paths.map((p) => ({ path: p })),
+						});
+						if (startIdx !== undefined) {
+							this.show(startIdx);
+						}
 
-					const outcome = await this.executeTool(call, abort.signal);
-					outcome.mutatedPaths.forEach((p) => mutatedPaths.add(p));
-					const endIdx = this.transcript.apply({
-						sessionUpdate: 'tool_call_update',
-						toolCallId: call.id,
-						status: outcome.isError ? 'failed' : 'completed',
-					});
-					if (endIdx !== undefined) {
-						this.show(endIdx);
+						const outcome = await this.executeTool(call, abort.signal, record.files, turnCreatedPaths);
+						outcome.mutatedPaths.forEach((p) => mutatedPaths.add(p));
+						const cancelledDuringTool = this.stopped || this.disposed || abort.signal.aborted;
+						if (!cancelledDuringTool) {
+							const endIdx = this.transcript.apply({
+								sessionUpdate: 'tool_call_update',
+								toolCallId: call.id,
+								status: outcome.isError ? 'failed' : 'completed',
+							});
+							if (endIdx !== undefined) {
+								this.show(endIdx);
+							}
+						}
+						results.push({
+							toolCallId: call.id,
+							name: call.name,
+							content: cancelledDuringTool ? 'Cancelled by user.' : outcome.content,
+							...(cancelledDuringTool || outcome.isError ? { isError: true } : {}),
+						});
+						if (cancelledDuringTool) {
+							stop = 'cancelled';
+							break;
+						}
 					}
-					results.push({
-						toolCallId: call.id,
-						name: call.name,
-						content: outcome.content,
-						...(outcome.isError ? { isError: true } : {}),
-					});
+				} finally {
+					// Guarantee every tool_use id in `step.message` is paired with a tool_result,
+					// even if stopped/cancelled or an error occurs mid-batch.
+					const answeredIds = new Set(results.map((r) => r.toolCallId));
+					for (const call of step.message.toolCalls) {
+						if (!answeredIds.has(call.id)) {
+							results.push({
+								toolCallId: call.id,
+								name: call.name,
+								content: 'Cancelled by user.',
+								isError: true,
+							});
+						}
+					}
+					this.messages.push({ role: 'tool', results });
 				}
 				if (stop === 'cancelled') {
 					break;
 				}
-				this.messages.push({ role: 'tool', results });
 				if (round === MAX_TOOL_ROUNDS - 1) {
 					stop = 'max_turn_requests';
 				}
