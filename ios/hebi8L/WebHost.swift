@@ -77,6 +77,10 @@ final class EditorController: UIViewController, WKNavigationDelegate, UIDocument
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var lastLifecycle = ""
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func loadView() {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(BundleScheme(), forURLScheme: "hebi8l")
@@ -106,6 +110,8 @@ final class EditorController: UIViewController, WKNavigationDelegate, UIDocument
                      UIScene.didActivateNotification, UIApplication.didBecomeActiveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(lifecycle), name: name, object: nil)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(ubiquityIdentityChanged),
+                                               name: .NSUbiquityIdentityDidChange, object: nil)
         webView.load(URLRequest(url: Self.entry))
     }
 
@@ -164,9 +170,36 @@ final class EditorController: UIViewController, WKNavigationDelegate, UIDocument
         decisionHandler(action.targetFrame?.isMainFrame == true && action.request.url == Self.entry ? .allow : .cancel)
     }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let activeStreams = Array(streams.values)
+        streams.removeAll()
+        activeStreams.forEach { $0.abort() }
+        pickerReply?(nil, nil)
+        pickerReply = nil
+        endBackgroundTask()
+        webView.load(URLRequest(url: Self.entry))
+    }
+
     func emit(_ event: Parameters) {
         webView.callAsyncJavaScript("window.__hebi8lNativeEvent?.(event)", arguments: ["event": event],
                                     in: nil, in: .page, completionHandler: nil)
+    }
+
+    @objc private func ubiquityIdentityChanged() {
+        Task {
+            do {
+                let (changed, nextCloud, books) = try await worker.run { store -> (Bool, URL?, [String]) in
+                    let (changed, cloud) = store.refreshCloudContainer()
+                    let books = changed ? (try? store.books(in: cloud)) ?? [] : []
+                    return (changed, cloud, books)
+                }
+                guard changed else { return }
+                watcher?.updateCloud(nextCloud)
+                emit(["type": "icloudBooksChanged", "roots": books])
+            } catch {
+                NSLog("Failed to refresh iCloud container after identity change: %@", bridgeMessage(error))
+            }
+        }
     }
 
     @objc private func lifecycle(_ notification: Notification) {
@@ -186,14 +219,18 @@ final class EditorController: UIViewController, WKNavigationDelegate, UIDocument
                 self?.endBackgroundTask()
             }
             let task = backgroundTask
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            // Generous safety cap; JS ends this early via `lifecycleFlushComplete`.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
                 if self?.backgroundTask == task { self?.endBackgroundTask() }
             }
-        } else if state == "didBecomeActive" { watcher?.resume() }
+        } else if state == "didBecomeActive" {
+            endBackgroundTask()
+            watcher?.resume()
+        }
         emit(["type": "appLifecycle", "state": state])
     }
 
-    private func endBackgroundTask() {
+    func endBackgroundTask() {
         if backgroundTask != .invalid {
             UIApplication.shared.endBackgroundTask(backgroundTask)
             backgroundTask = .invalid

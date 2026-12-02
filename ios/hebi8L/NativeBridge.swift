@@ -3,15 +3,46 @@ import UniformTypeIdentifiers
 
 final class StorageWorker: @unchecked Sendable {
     private let queue = DispatchQueue(label: "io.github.hebi8.novelhelper.storage", qos: .userInitiated)
+    private let readQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "io.github.hebi8.novelhelper.storage.read"
+        q.qualityOfService = .userInitiated
+        q.maxConcurrentOperationCount = 8
+        return q
+    }()
     private var storage: BookStorage?
+
+    private func ensureStorage() async throws -> BookStorage {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                continuation.resume(with: Result {
+                    let store = try self.storage ?? BookStorage()
+                    self.storage = store
+                    return store
+                })
+            }
+        }
+    }
 
     func run<T>(_ body: @escaping (BookStorage) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 continuation.resume(with: Result {
-                    let storage = try self.storage ?? BookStorage()
-                    self.storage = storage
-                    return try body(storage)
+                    let store = try self.storage ?? BookStorage()
+                    self.storage = store
+                    return try body(store)
+                })
+            }
+        }
+    }
+
+    // Runs potentially slow/blocking iCloud downloads concurrently without stalling the serial storage queue.
+    func runRead<T>(_ body: @escaping (BookStorage) throws -> T) async throws -> T {
+        let store = try await ensureStorage()
+        return try await withCheckedThrowingContinuation { continuation in
+            readQueue.addOperation {
+                continuation.resume(with: Result {
+                    try body(store)
                 })
             }
         }
@@ -33,10 +64,11 @@ extension EditorController {
                     guard presentedViewController == nil else { throw POSIXError(.EBUSY) }
                     let (item, scope) = try await worker.run { store in
                         try store.access(params.string("path")) { item -> (URL, URL?) in
-                            let root = store.bookmarks.keys.filter {
+                            let currentBookmarks = store.bookmarks
+                            let root = currentBookmarks.keys.filter {
                                 item.path == $0.path || item.path.hasPrefix($0.path + "/")
                             }.max { $0.path.count < $1.path.count }
-                            let scope = root.flatMap { store.bookmarks[$0] }
+                            let scope = root.flatMap { currentBookmarks[$0] }
                             if let scope, !scope.startAccessingSecurityScopedResource() { throw POSIXError(.EACCES) }
                             return (item, scope)
                         }
@@ -53,15 +85,33 @@ extension EditorController {
                     present(sheet, animated: true)
                     reply(NSNull(), nil)
                 case "getEnvironment":
-                    let (environment, local, cloud, external) = try await worker.run { store in
-                        (try store.handle(method, params), store.local, store.cloud, store.bookmarks)
+                    let (environment, store) = try await worker.run { store in
+                        (try store.handle(method, params), store)
                     }
                     if watcher == nil {
-                        watcher = BookWatcher(local: local, cloud: cloud, external: external) { [weak self] root in
-                            self?.booksChanged(root)
-                        }
+                        watcher = BookWatcher(
+                            local: store.local,
+                            cloud: store.cloud,
+                            external: store.bookmarks,
+                            onPresentersChanged: { [weak store] presenters in
+                                store?.setPresenters(presenters)
+                            },
+                            isSelfWrite: { [weak store] path, mtime, size in
+                                store?.isSelfWriteEcho(path: path, mtime: mtime, size: size) ?? false
+                            },
+                            change: { [weak self] batch in
+                                self?.booksChanged(batch)
+                            }
+                        )
                     }
                     reply(environment, nil)
+                case "fsReadFile":
+                    let path = try params.string("path")
+                    let value = try await worker.runRead { try $0.readFile(path) }
+                    reply(value, nil)
+                case "lifecycleFlushComplete":
+                    endBackgroundTask()
+                    reply(NSNull(), nil)
                 case "secretsHas", "secretsSet", "secretsClear":
                     let value: Any = try await worker.run { _ in
                         let provider = try params.string("provider")
@@ -97,16 +147,83 @@ extension EditorController {
         }
     }
 
-    private func booksChanged(_ root: URL) {
+    private func booksChanged(_ batch: BookChangeBatch) {
         Task {
             do {
-                let (books, isCloud) = try await worker.run { store in
-                    let isCloud = root == store.cloud
-                    let books = isCloud || root == store.local ? try store.books(in: root) : [root.path]
-                    return (books, isCloud)
+                let events: [Parameters] = try await worker.run { store in
+                    var out: [Parameters] = []
+                    let isCloud = batch.root == store.cloud
+                    let isManagedShelf = isCloud || batch.root == store.local
+
+                    if isCloud && (batch.cloudListChanged || batch.fullRefresh) {
+                        let cloudBooks = try store.books(in: store.cloud)
+                        out.append(["type": "icloudBooksChanged", "roots": cloudBooks])
+                    }
+
+                    if isManagedShelf {
+                        if batch.fullRefresh {
+                            let books = try store.books(in: batch.root)
+                            for path in books {
+                                out.append(["type": "bookFilesChanged", "root": path])
+                            }
+                        } else if !batch.urls.isEmpty {
+                            let rootPrefix = normalizePrivatePrefix(batch.root.standardizedFileURL.path) + "/"
+                            var pathsByBook: [String: Set<String>] = [:]
+                            var fullRefreshBooks: Set<String> = []
+                            for url in batch.urls {
+                                let logical = logicalPath(forPlaceholderPath: url.standardizedFileURL.path)
+                                let norm = normalizePrivatePrefix(logical)
+                                guard norm.hasPrefix(rootPrefix) else { continue }
+                                let rest = String(norm.dropFirst(rootPrefix.count))
+                                guard !rest.isEmpty else { continue }
+                                let slash = rest.firstIndex(of: "/")
+                                let bookName = slash.map { String(rest[..<$0]) } ?? rest
+                                guard !bookName.hasPrefix("."), !bookName.hasSuffix(".partial") else { continue }
+                                let bookRoot = batch.root.appendingPathComponent(bookName).path
+                                if let slash {
+                                    let rel = String(rest[rest.index(after: slash)...])
+                                    if !rel.isEmpty {
+                                        pathsByBook[bookRoot, default: []].insert(rel)
+                                    } else {
+                                        fullRefreshBooks.insert(bookRoot)
+                                    }
+                                } else {
+                                    fullRefreshBooks.insert(bookRoot)
+                                }
+                            }
+                            for bookRoot in fullRefreshBooks.sorted() {
+                                out.append(["type": "bookFilesChanged", "root": bookRoot])
+                            }
+                            for (bookRoot, rels) in pathsByBook.sorted(by: { $0.key < $1.key })
+                                where !fullRefreshBooks.contains(bookRoot) {
+                                out.append(["type": "bookFilesChanged", "root": bookRoot, "paths": rels.sorted()])
+                            }
+                        }
+                    } else {
+                        // External security-scoped bookmark root (may be a single book or a parent folder of books).
+                        if batch.fullRefresh {
+                            out.append(["type": "bookFilesChanged", "root": batch.root.path])
+                        } else {
+                            let rootPrefix = normalizePrivatePrefix(batch.root.standardizedFileURL.path) + "/"
+                            var rels: Set<String> = []
+                            for url in batch.urls {
+                                let logical = logicalPath(forPlaceholderPath: url.standardizedFileURL.path)
+                                let norm = normalizePrivatePrefix(logical)
+                                if norm.hasPrefix(rootPrefix) {
+                                    let rel = String(norm.dropFirst(rootPrefix.count))
+                                    if !rel.isEmpty { rels.insert(rel) }
+                                }
+                            }
+                            if rels.isEmpty {
+                                out.append(["type": "bookFilesChanged", "root": batch.root.path])
+                            } else {
+                                out.append(["type": "bookFilesChanged", "root": batch.root.path, "paths": rels.sorted()])
+                            }
+                        }
+                    }
+                    return out
                 }
-                if isCloud { emit(["type": "icloudBooksChanged", "roots": books]) }
-                for path in books { emit(["type": "bookFilesChanged", "root": path]) }
+                for event in events { emit(event) }
             } catch { NSLog("Could not refresh book list: %@", bridgeMessage(error)) }
         }
     }

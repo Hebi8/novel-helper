@@ -4,6 +4,7 @@
 import type { ProviderId } from '../llm/providers';
 import type {
 	IosBridgeError,
+	IosConflictReplaceInput,
 	IosDirEntry,
 	IosEnvironment,
 	IosHttpStreamStartInput,
@@ -13,7 +14,7 @@ import type {
 	IosStatResult,
 	IosWriteData,
 } from './bridgeTypes';
-import { base64ToBytes, bytesToBase64, dirnamePath, joinPath, normalizePosixPath, utf8ToBytes } from './utils';
+import { base64ToBytes, bytesToBase64, dirnamePath, joinPath, normalizePosixPath, sha256Hex, utf8ToBytes } from './utils';
 
 type FsNode =
 	| { kind: 'dir'; mtimeMs: number }
@@ -46,6 +47,7 @@ export interface MemoryIosBridge extends IosNativeBridge {
 	readonly trashed: string[];
 	readonly revealed: string[];
 	readonly openedUrls: string[];
+	lifecycleFlushCount: number;
 	emitEvent(event: IosNativeEvent): void;
 	setFile(path: string, content: string | Uint8Array): void;
 	setSymlink(path: string, target: string): void;
@@ -199,6 +201,7 @@ export function createMemoryIosBridge(options: MemoryBridgeOptions = {}): Memory
 		trashed,
 		revealed,
 		openedUrls,
+		lifecycleFlushCount: 0,
 		emitEvent,
 		setFile(path, content) {
 			const norm = normalizePosixPath(path);
@@ -355,6 +358,9 @@ export function createMemoryIosBridge(options: MemoryBridgeOptions = {}): Memory
 		},
 
 		async fsWriteFileAtomic(path: string, data: IosWriteData): Promise<void> {
+			if (data.exclusive && data.expectedSha256 !== undefined) {
+				throw makeError('EINVAL', 'Cannot combine exclusive with expectedSha256');
+			}
 			const norm = normalizePosixPath(path);
 			const parent = dirnamePath(norm);
 			const parentNode = nodes.get(parent);
@@ -362,8 +368,16 @@ export function createMemoryIosBridge(options: MemoryBridgeOptions = {}): Memory
 				throw makeError('ENOENT', `Parent directory does not exist: ${parent}`);
 			}
 			const existing = nodes.get(norm);
+			if (data.exclusive && existing) {
+				throw makeError('EEXIST', `File already exists: ${norm}`);
+			}
 			if (existing && existing.kind === 'dir') {
 				throw makeError('EISDIR', `Cannot overwrite directory with file: ${norm}`);
+			}
+			if (data.expectedSha256 !== undefined) {
+				if (!existing || existing.kind !== 'file' || sha256Hex(existing.bytes) !== data.expectedSha256.toLowerCase()) {
+					throw makeError('ECONFLICT', `Target file changed before save: ${norm}`);
+				}
 			}
 			const bytes = data.base64 !== undefined ? base64ToBytes(data.base64) : utf8ToBytes(data.utf8 ?? '');
 			nodes.set(norm, { kind: 'file', bytes, mtimeMs: tick() });
@@ -435,6 +449,25 @@ export function createMemoryIosBridge(options: MemoryBridgeOptions = {}): Memory
 			trashed.push(norm);
 		},
 
+		async fsResolveConflictReplace(input: IosConflictReplaceInput): Promise<void> {
+			const orig = normalizePosixPath(input.originalPath);
+			const copy = normalizePosixPath(input.copyPath);
+			if (orig === copy) {
+				throw makeError('EINVAL', 'Original and conflict copy paths must differ');
+			}
+			const origNode = nodes.get(orig);
+			const copyNode = nodes.get(copy);
+			if (!origNode || origNode.kind !== 'file' || !copyNode || copyNode.kind !== 'file') {
+				throw makeError('ECONFLICT', 'Conflict files missing before replacement');
+			}
+			if (sha256Hex(origNode.bytes) !== input.beforeHash.toLowerCase() || sha256Hex(copyNode.bytes) !== input.afterHash.toLowerCase()) {
+				throw makeError('ECONFLICT', 'Conflict files changed before replacement');
+			}
+			nodes.set(orig, { kind: 'file', bytes: new Uint8Array(copyNode.bytes), mtimeMs: tick() });
+			nodes.delete(copy);
+			trashed.push(copy);
+		},
+
 		async appDataRead(relPath: string): Promise<string | null> {
 			return appData.get(relPath) ?? null;
 		},
@@ -499,6 +532,10 @@ export function createMemoryIosBridge(options: MemoryBridgeOptions = {}): Memory
 				activeStreams.delete(streamId);
 				controller.abort();
 			}
+		},
+
+		async lifecycleFlushComplete(): Promise<void> {
+			bridge.lifecycleFlushCount++;
 		},
 
 		async openExternalUrl(url: string): Promise<void> {
