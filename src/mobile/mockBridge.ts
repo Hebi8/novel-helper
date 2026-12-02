@@ -546,9 +546,9 @@ export function createDemoIosBridge(): MemoryIosBridge {
 			'# 第一卷 雾港\n\n## 来信\n\n林小满收到神秘来信，重返雾港。\n\n→ 灯塔\n\n## 灯塔\n\n在灯塔旧屋遇见陆青，发现旧日志。\n',
 		[`${icloudBook}/摘要/第一卷 雾港/第一幕 来信/第1章 来信.md`]: '林小满收到没有邮戳的信，决定回到雾港调查周伯的下落。\n',
 		[`${icloudBook}/设定/林小满.md`]:
-			'---\ntype: 人物\naliases:\n  - 小满\nsummary: 返乡寻人的年轻记者，观察敏锐。\n---\n\n林小满二十六岁，习惯随身带一本牛皮纸笔记本。\n',
+			'---\ntype: 人物\naliases: [小满]\nsummary: 返乡寻人的年轻记者，观察敏锐。\n---\n\n林小满二十六岁，习惯随身带一本牛皮纸笔记本。\n',
 		[`${icloudBook}/设定/陆青.md`]:
-			'---\ntype: 人物\naliases:\n  - 阿青\nsummary: 雾港的年轻船工，熟悉潮汐与暗礁。\n---\n\n陆青话不多，却总在起雾前出现在码头。\n',
+			'---\ntype: 人物\naliases: [阿青]\nsummary: 雾港的年轻船工，熟悉潮汐与暗礁。\n---\n\n陆青话不多，却总在起雾前出现在码头。\n',
 		[`${icloudBook}/设定/文风.md`]: '---\ntype: 文风\nalways: true\n---\n\n克制、沉静、注重海雾与咸湿气息的细节描写。\n',
 
 		[`${localBook}/.novel-helper/project.json`]: JSON.stringify(

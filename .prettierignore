@@ -32,3 +32,5 @@
 !src/test/reference.test.ts
 
 !src/test/scaffold.test.ts
+!src/test/apiAssistant.test.ts
+!src/test/mobileRuntime.test.ts
