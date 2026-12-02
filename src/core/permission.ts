@@ -4,11 +4,38 @@
 // files inside the story folder is let through, and everything else (running
 // commands, the network, paths outside) is asked about.
 
-import * as path from 'node:path';
 import { SNAPSHOT_DIR } from './snapshot';
 
 /** The extension's folder in a story folder. */
 const OWN_FOLDER = '.novel-helper';
+
+function splitAbsolute(input: string): { root: string; parts: string[] } | undefined {
+	const normalized = input.replace(/\\/g, '/');
+	const drive = /^[A-Za-z]:\//.exec(normalized);
+	let root: string;
+	let rest: string;
+	if (drive) {
+		root = drive[0].toLowerCase();
+		rest = normalized.slice(drive[0].length);
+	} else if (normalized.startsWith('/')) {
+		root = '/';
+		rest = normalized.slice(1);
+	} else {
+		return undefined;
+	}
+	const parts: string[] = [];
+	for (const segment of rest.split('/')) {
+		if (!segment || segment === '.') {
+			continue;
+		}
+		if (segment === '..') {
+			parts.pop();
+		} else {
+			parts.push(segment);
+		}
+	}
+	return { root, parts };
+}
 
 /**
  * Where a file is, seen from the story folder:
@@ -25,11 +52,17 @@ export type Where = 'inside' | 'hidden' | 'unkept' | 'outside';
 
 /** Both paths absolute, with links already resolved by the caller. */
 export function locate(story: string, file: string): Exclude<Where, 'unkept'> {
-	const relative = path.relative(story, file);
-	if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
+	const base = splitAbsolute(story);
+	const target = splitAbsolute(file);
+	if (!base || !target || base.root !== target.root || target.parts.length <= base.parts.length) {
 		return 'outside';
 	}
-	const folders = relative.split(path.sep).slice(0, -1);
+	for (let i = 0; i < base.parts.length; i++) {
+		if (base.parts[i] !== target.parts[i]) {
+			return 'outside';
+		}
+	}
+	const folders = target.parts.slice(base.parts.length, -1);
 	const own = folders[0] === OWN_FOLDER && folders.slice(0, 2).join('/') !== SNAPSHOT_DIR;
 	return folders.slice(own ? 1 : 0).some((folder) => folder.startsWith('.')) ? 'hidden' : 'inside';
 }

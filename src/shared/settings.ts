@@ -148,3 +148,20 @@ export const settingGroups: { name: string; category: SettingsCategoryId; keys: 
 		keys: ['usage.dailyLimitUsd', 'usage.prices'],
 	},
 ];
+
+export type SettingsPlatform = 'desktop' | 'ios';
+
+export const iosAssistantSettingKeys: readonly SettingKey[] = ['assistant.apiProvider', 'assistant.apiModel'];
+
+export function settingGroupsFor(
+	platform: SettingsPlatform = 'desktop',
+): { name: string; category: SettingsCategoryId; keys: SettingKey[] }[] {
+	if (platform !== 'ios') {
+		return settingGroups;
+	}
+	return settingGroups.map((group) =>
+		group.category === 'assistant' && group.name === zh.settingsGroups.agent
+			? { name: zh.settingsGroups.model, category: 'assistant', keys: [...iosAssistantSettingKeys] }
+			: group,
+	);
+}

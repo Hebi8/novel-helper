@@ -17,7 +17,7 @@ import { BookIndex, readBookTitle } from '../main/book/indexer';
 import { MARKER_FILE } from '../core/story';
 import { parseBuoyFile, renameState, serializeBuoyFile } from '../core/buoy';
 import { defaults } from '../shared/defaults';
-import { saveSettingText, settingGroups } from '../shared/settings';
+import { saveSettingText, settingGroups, settingGroupsFor } from '../shared/settings';
 import { searchExcerpt } from '../shared/search';
 import { CenterLine } from '../renderer/editor/preferences';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
@@ -267,7 +267,8 @@ test('JSON parsing errors never save and groups cover all settings', async (t) =
 	const before = await readFile(join(root, 'settings/settings.json'), 'utf8');
 	await assert.rejects(saveSettingText('extraRequestBody', '{bad', async (key, value) => store.set(key, value)));
 	assert.equal(await readFile(join(root, 'settings/settings.json'), 'utf8'), before);
-	assert.deepEqual(settingGroups.flatMap((group) => group.keys).sort(), Object.keys(defaults).sort());
+	const allGroupKeys = [...new Set([...settingGroups, ...settingGroupsFor('ios')].flatMap((group) => group.keys))].sort();
+	assert.deepEqual(allGroupKeys, Object.keys(defaults).sort());
 });
 test('directory settings rebuild chapter classification', async (t) => {
 	const { book, index } = await fixture(t);

@@ -1,6 +1,9 @@
+import type { ProviderId } from '../llm/providers';
+
 export type LineHeightLevel = 'tight' | 'normal' | 'loose';
 export type ParagraphSpacingLevel = 'none' | 'half' | 'full';
 export type ThemeSetting = 'system' | 'light' | 'dark';
+export type AssistantApiProvider = 'follow' | ProviderId;
 
 export const defaults = {
 	'editor.fontFamily': 'PingFang SC',
@@ -34,6 +37,8 @@ export const defaults = {
 	'assistant.agent': 'claude',
 	'assistant.command': '',
 	'assistant.args': [] as string[],
+	'assistant.apiProvider': 'follow' as AssistantApiProvider,
+	'assistant.apiModel': '',
 	'assistant.snapshots.keep': 50,
 	'snapshots.intervalMinutes': 10,
 	'snapshots.keep': 100,
@@ -104,5 +109,11 @@ export function completionSettingsKey(settings: Settings): string {
 }
 
 export function assistantSettingsKey(settings: Settings): string {
-	return JSON.stringify([settings['assistant.agent'], settings['assistant.command'], settings['assistant.args']]);
+	return JSON.stringify([
+		settings['assistant.agent'],
+		settings['assistant.command'],
+		settings['assistant.args'],
+		settings['assistant.apiProvider'],
+		settings['assistant.apiModel'],
+	]);
 }

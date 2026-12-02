@@ -6,6 +6,10 @@ import type { PromptBlock } from '../core/context';
 import { extractSuggestion, type Suggestion } from '../core/suggestion';
 import { estimateTokens, type Usage } from '../core/usage';
 import { readSse, type SseEvent } from './sse';
+import { fetchStreamTransport, type HttpStreamTransport } from './transport';
+
+export type { HttpStreamRequest, HttpStreamResponse, HttpStreamTransport } from './transport';
+export { fetchStreamTransport } from './transport';
 
 export type Protocol = 'anthropic' | 'openai';
 
@@ -35,6 +39,8 @@ export interface ModelRequest {
 	timeoutMs: number;
 	/** How long a request that has given its ghost text stays open for its usage to arrive. */
 	usageWaitMs: number;
+	/** Optional streaming HTTP transport override (e.g., native iOS URLSession bridge). */
+	transport?: HttpStreamTransport;
 }
 
 export interface HttpRequest {
@@ -202,7 +208,7 @@ export interface Answer {
  * Sends a request and reads its reply to the end. Never throws: a failure
  * comes back as `error`, with the text received until then.
  */
-export async function ask(req: ModelRequest, signal?: AbortSignal): Promise<Answer> {
+export async function ask(req: ModelRequest, signal?: AbortSignal, transport?: HttpStreamTransport): Promise<Answer> {
 	const controller = new AbortController();
 	const abort = () => controller.abort();
 	if (signal?.aborted) { abort(); }
@@ -217,10 +223,11 @@ export async function ask(req: ModelRequest, signal?: AbortSignal): Promise<Answ
 	let answered = false;
 	let text = '';
 	let error: string | undefined;
+	const send = transport ?? req.transport ?? fetchStreamTransport;
 	try {
 		const { url, headers, body } = buildHttpRequest(req);
-		const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
-		if (!response.ok) {
+		const response = await send({ url, method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+		if (response.status < 200 || response.status >= 300) {
 			throw new Error(`HTTP ${response.status}: ${errorMessage(await response.text())}`);
 		}
 		if (!response.body) {
@@ -310,6 +317,8 @@ export interface CompletionOptions {
 	 * returned; until then, aborting `signal` still closes the connection.
 	 */
 	onClose?(): void;
+	/** Optional streaming HTTP transport override (defaults to `req.transport` or `fetchStreamTransport`). */
+	transport?: HttpStreamTransport;
 }
 
 /**
@@ -320,6 +329,8 @@ export interface CompletionOptions {
 export function complete(req: ModelRequest, options: CompletionOptions): Promise<CompletionOutcome> {
 	return new Promise((resolve) => void run(req, options, resolve).finally(() => options.onClose?.()));
 }
+
+export const streamCompletion = complete;
 
 async function run(req: ModelRequest, options: CompletionOptions, resolve: (outcome: CompletionOutcome) => void): Promise<void> {
 	const started = Date.now();
@@ -364,10 +375,11 @@ async function run(req: ModelRequest, options: CompletionOptions, resolve: (outc
 		extractSuggestion(raw, { before: options.before, after: options.after, maxChars: options.maxChars, final, cutOff });
 	const parse = req.protocol === 'anthropic' ? anthropicPart : openaiPart;
 
+	const send = options.transport ?? req.transport ?? fetchStreamTransport;
 	try {
 		const { url, headers, body } = buildHttpRequest(req);
-		const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
-		if (!response.ok) {
+		const response = await send({ url, method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+		if (response.status < 200 || response.status >= 300) {
 			throw new Error(`HTTP ${response.status}: ${errorMessage(await response.text())}`);
 		}
 		if (!response.body) {
