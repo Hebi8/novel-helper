@@ -41,7 +41,11 @@ export interface BookHostAdapter {
 	names(): Promise<StoryNames>;
 	settings(): Settings;
 	getKey(provider: ProviderId): Promise<string | undefined> | string | undefined;
+	/** Optional presence check when the host injects Keychain auth headers natively without exposing the raw secret to JS. */
+	hasKey?(provider: ProviderId): Promise<boolean> | boolean;
 	transport?: HttpStreamTransport;
+	/** Optional provider-aware transport factory (used by iOS native URLSession bridge for Keychain header injection). */
+	transportFor?(provider: ProviderId): HttpStreamTransport;
 
 	stat(path: string): Promise<BookHostStat>;
 	readdir(path: string): Promise<BookHostEntry[]>;
@@ -516,8 +520,8 @@ export class ApiAssistant implements AssistantAPI {
 			if (!model) {
 				continue;
 			}
-			const key = await this.adapter.getKey(pid);
-			const ready = preset.keyRequired ? Boolean(key) : Boolean(settings['openaiCompatible.baseUrl'].trim() && model);
+			const hasKey = this.adapter.hasKey ? await this.adapter.hasKey(pid) : Boolean(await this.adapter.getKey(pid));
+			const ready = preset.keyRequired ? hasKey : Boolean(settings['openaiCompatible.baseUrl'].trim() && model);
 			if (ready || pid === target.provider) {
 				addChoice(pid, model);
 			}
@@ -954,12 +958,13 @@ export class ApiAssistant implements AssistantAPI {
 		const preset = PROVIDERS[provider];
 		const baseUrl = provider === 'openaiCompatible' ? settings['openaiCompatible.baseUrl'] : preset.baseUrl;
 		const apiKey = await this.adapter.getKey(provider);
+		const hasKey = this.adapter.hasKey ? await this.adapter.hasKey(provider) : Boolean(apiKey);
 
 		if (!model) {
 			this.notice('error', zh.assistantMissingModel);
 			return false;
 		}
-		if (preset.keyRequired && !apiKey) {
+		if (preset.keyRequired && !hasKey) {
 			this.notice('error', zh.assistantMissingKey(zh.providers[provider]));
 			return false;
 		}
@@ -1023,7 +1028,7 @@ export class ApiAssistant implements AssistantAPI {
 						thoughtLevel,
 						maxTokensField: preset.maxTokensField,
 						extraBody,
-						transport: this.adapter.transport,
+						transport: this.adapter.transportFor ? this.adapter.transportFor(provider) : this.adapter.transport,
 					},
 					{
 						signal: abort.signal,
