@@ -31,6 +31,7 @@ export interface Book {
 	root: string;
 	name: string;
 	inICloud: boolean;
+	inTargetICloud?: boolean;
 	tree: BookNode;
 	conflicts: ConflictCopy[];
 }

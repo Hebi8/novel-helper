@@ -68,7 +68,17 @@ const groupsFor = (settings: Settings) =>
 		['summary', settings['files.summaries']],
 	] as const;
 
-function ignoredFsError(error: unknown): boolean {
+function isMissingFsError(error: unknown): boolean {
+	const code = (error as IosBridgeError | undefined)?.code ?? '';
+	return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+function isUnreadableFsError(error: unknown): boolean {
+	const code = (error as IosBridgeError | undefined)?.code ?? '';
+	return code === 'EACCES' || code === 'EPERM' || code === 'ETIMEDOUT' || code === 'EIO';
+}
+
+function isScanSkippableError(error: unknown): boolean {
 	const code = (error as IosBridgeError | undefined)?.code ?? '';
 	return code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES' || code === 'EPERM';
 }
@@ -93,9 +103,14 @@ function proseFile(relPath: string): boolean {
 	return visiblePath(relPath) && !insideSkippedFolder(relPath) && /\.(md|txt)$/.test(relPath);
 }
 
+export function isMobileBookInTargetICloud(bookRoot: string, icloudContainerPath: string): boolean {
+	const norm = normalizePosixPath(bookRoot);
+	return Boolean(icloudContainerPath && isUnderPath(norm, icloudContainerPath));
+}
+
 export function isMobileBookInICloud(bookRoot: string, icloudContainerPath: string): boolean {
 	const norm = normalizePosixPath(bookRoot);
-	if (icloudContainerPath && isUnderPath(norm, icloudContainerPath)) {
+	if (isMobileBookInTargetICloud(norm, icloudContainerPath)) {
 		return true;
 	}
 	return norm.includes('/Mobile Documents/');
@@ -109,7 +124,7 @@ export async function readBridgeBytes(bridge: IosNativeBridge, fullPath: string)
 		}
 		return base64ToBytes(res.base64);
 	} catch (error) {
-		if (ignoredFsError(error)) {
+		if (isMissingFsError(error)) {
 			return undefined;
 		}
 		throw error;
@@ -191,17 +206,20 @@ async function safeBridgePath(bridge: IosNativeBridge, root: string, relativePat
 
 async function createBridgeFileExclusive(bridge: IosNativeBridge, root: string, relativePath: string, content: string): Promise<void> {
 	const full = await safeBridgePath(bridge, root, relativePath);
-	const st = await bridge.fsLstat(full);
-	if (st.exists) {
-		const err = new Error(zh.fileExists) as IosBridgeError;
-		err.code = 'EEXIST';
-		throw err;
-	}
 	const parent = dirnamePath(full);
 	if (parent) {
 		await bridge.fsMkdir(parent, true);
 	}
-	await bridge.fsWriteFileAtomic(full, { utf8: content });
+	try {
+		await bridge.fsWriteFileAtomic(full, { utf8: content, exclusive: true });
+	} catch (error) {
+		if ((error as IosBridgeError).code === 'EEXIST') {
+			const err = new Error(zh.fileExists) as IosBridgeError;
+			err.code = 'EEXIST';
+			throw err;
+		}
+		throw error;
+	}
 }
 
 async function scanBridgeFiles(bridge: IosNativeBridge, root: string, relative: string): Promise<string[]> {
@@ -210,7 +228,7 @@ async function scanBridgeFiles(bridge: IosNativeBridge, root: string, relative: 
 	try {
 		entries = await bridge.fsReaddir(dir);
 	} catch (error) {
-		if (ignoredFsError(error)) {
+		if (isScanSkippableError(error)) {
 			return [];
 		}
 		throw error;
@@ -247,7 +265,7 @@ export async function findMobileStories(bridge: IosNativeBridge, root: string, i
 				markers.push(marker);
 			}
 		} catch (error) {
-			if (!ignoredFsError(error) && !(error instanceof FileFormatError)) {
+			if (!isScanSkippableError(error) && !(error instanceof FileFormatError)) {
 				throw error;
 			}
 		}
@@ -315,6 +333,7 @@ export class MobileBookIndex {
 	private disposed = false;
 	marker?: Marker;
 	readonly inICloud: boolean;
+	readonly inTargetICloud: boolean;
 	readonly root: string;
 	private readonly changedListeners = new Set<(book: Book) => void>();
 	private readonly fileListeners = new Set<(file: DiskFile) => void>();
@@ -327,6 +346,7 @@ export class MobileBookIndex {
 	) {
 		this.root = normalizePosixPath(root);
 		this.settings = settings;
+		this.inTargetICloud = isMobileBookInTargetICloud(this.root, icloudContainerPath);
 		this.inICloud = isMobileBookInICloud(this.root, icloudContainerPath);
 		this.library = new Library(settings['files.bookNames']);
 	}
@@ -379,7 +399,7 @@ export class MobileBookIndex {
 				this.library = new Library([...new Set([metadata.book, ...this.settings['files.bookNames']])]);
 			}
 		} catch (error) {
-			if (!ignoredFsError(error) && !(error instanceof FileFormatError)) {
+			if (!isScanSkippableError(error) && !(error instanceof FileFormatError)) {
 				throw error;
 			}
 		}
@@ -412,6 +432,7 @@ export class MobileBookIndex {
 			root: this.root,
 			name: this.title,
 			inICloud: this.inICloud,
+			inTargetICloud: this.inTargetICloud,
 			tree: this.library.tree(),
 			conflicts: this.conflictList(),
 			referenceVersion: this.referenceVersion,
@@ -495,7 +516,7 @@ export class MobileBookIndex {
 		validateBookPath(relPath);
 		return this.enqueue(async () => {
 			const full = force ? await safeBridgePath(this.bridge, this.root, relPath) : joinPath(this.root, relPath);
-			const disk = await readBridgeDocument(this.bridge, full);
+			const disk = await readBridgeVersionedDocument(this.bridge, full);
 			if (!disk && !force) {
 				return { saved: false, disk: '', missing: true };
 			}
@@ -507,7 +528,18 @@ export class MobileBookIndex {
 				await this.bridge.fsMkdir(dirnamePath(safeFull), true);
 			}
 			const ending = disk?.lineEnding ?? this.lineEndings.get(relPath) ?? '\n';
-			await this.bridge.fsWriteFileAtomic(safeFull, { utf8: text.replaceAll('\n', ending) });
+			try {
+				await this.bridge.fsWriteFileAtomic(safeFull, {
+					utf8: text.replaceAll('\n', ending),
+					...(!force && disk ? { expectedSha256: disk.hash } : {}),
+				});
+			} catch (error) {
+				if (!force && (error as IosBridgeError).code === 'ECONFLICT') {
+					const latest = await readBridgeDocument(this.bridge, safeFull);
+					return latest ? { saved: false, disk: latest.text } : { saved: false, disk: '', missing: true };
+				}
+				throw error;
+			}
 			this.opened.add(relPath);
 			this.lineEndings.set(relPath, ending);
 			this.contents.set(relPath, text);
@@ -594,7 +626,7 @@ export class MobileBookIndex {
 		try {
 			content = await readBridgeDocument(this.bridge, joinPath(this.root, relPath));
 		} catch (error) {
-			if (error instanceof FileFormatError || ignoredFsError(error)) {
+			if (error instanceof FileFormatError || isUnreadableFsError(error)) {
 				this.library.deleteLore(relPath);
 				this.contents.delete(relPath);
 				this.wordCounts.delete(relPath);
@@ -665,9 +697,8 @@ export class MobileBookIndex {
 			this.unreadableOutlines.delete(relPath);
 			return content && { path: relPath, content: content.text };
 		} catch (error) {
-			if (error instanceof FileFormatError || ignoredFsError(error)) {
-				const code = (error as IosBridgeError).code;
-				if (code === 'ENOENT' || code === 'ENOTDIR') {
+			if (error instanceof FileFormatError || isMissingFsError(error) || isUnreadableFsError(error)) {
+				if (isMissingFsError(error)) {
 					this.unreadableOutlines.delete(relPath);
 				} else {
 					this.unreadableOutlines.add(relPath);
@@ -1578,8 +1609,28 @@ export async function mobileResolveConflictCopy(
 				return { ok: false, reason: 'unbacked', message: zh.conflictUnbacked };
 			}
 			replaced = true;
-			await book.bridge.fsWriteFileAtomic(origFull, { utf8: currentAfter.text.replaceAll('\n', currentAfter.lineEnding) });
-			await book.bridge.fsTrash(copyFull);
+			try {
+				if (book.bridge.fsResolveConflictReplace) {
+					await book.bridge.fsResolveConflictReplace({
+						originalPath: origFull,
+						copyPath: copyFull,
+						beforeHash: input.beforeHash,
+						afterHash: input.afterHash,
+					});
+				} else {
+					await book.bridge.fsWriteFileAtomic(origFull, {
+						utf8: currentAfter.text.replaceAll('\n', currentAfter.lineEnding),
+						expectedSha256: input.beforeHash,
+					});
+					await book.bridge.fsTrash(copyFull);
+				}
+			} catch (error) {
+				if ((error as IosBridgeError).code === 'ECONFLICT') {
+					replaced = false;
+					return { ok: false, reason: 'changed', message: zh.conflictChanged };
+				}
+				throw error;
+			}
 		} finally {
 			if (replaced) {
 				await store.finish(record.id);
@@ -1634,7 +1685,7 @@ async function scanBridgeSourceTree(bridge: IosNativeBridge, root: string): Prom
 
 export async function mobileCopyBookToICloud(bridge: IosNativeBridge, sourceRoot: string, icloudContainerPath: string): Promise<string> {
 	const normSource = normalizePosixPath(sourceRoot);
-	if (isMobileBookInICloud(normSource, icloudContainerPath)) {
+	if (isMobileBookInTargetICloud(normSource, icloudContainerPath)) {
 		throw new Error(zh.saveToICloudAlready);
 	}
 	if (!icloudContainerPath) {

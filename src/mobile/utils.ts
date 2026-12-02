@@ -208,6 +208,77 @@ export function isUnderPath(child: string, root: string): boolean {
 	return normChild === normRoot || normChild.startsWith(`${normRoot}/`);
 }
 
+export interface BookLocationEnv {
+	localBooksPath?: string;
+	icloudContainerPath?: string;
+}
+
+const LEGACY_IOS_BOOKS_CONTAINER_RE = /^(?:\/private)?\/(?:.*\/)?Containers\/Data\/Application\/[^/]+\/Documents\/Books(?:\/(.*))?$/;
+
+/**
+ * Encodes a book folder path into a portable reference (`local:<rel>`, `icloud:<rel>`,
+ * or raw absolute path for external bookmarks) so iOS container UUID changes across
+ * app updates never orphan tabs, sessions, word counts, snapshots, or assistant chats.
+ */
+export function toPortableBookRef(root: string, env?: BookLocationEnv): string {
+	if (!root) {
+		return '';
+	}
+	if (root.startsWith('local:') || root.startsWith('icloud:')) {
+		const colon = root.indexOf(':');
+		const rel = normalizePosixPath(root.slice(colon + 1)).replace(/^\/+/, '');
+		return `${root.slice(0, colon + 1)}${rel}`;
+	}
+	const norm = normalizePosixPath(root);
+	if (env?.localBooksPath && isUnderPath(norm, env.localBooksPath)) {
+		const normLocal = normalizePosixPath(env.localBooksPath);
+		const rel = norm === normLocal ? '' : norm.slice(normLocal.length + 1);
+		return `local:${rel}`;
+	}
+	if (env?.icloudContainerPath && isUnderPath(norm, env.icloudContainerPath)) {
+		const normCloud = normalizePosixPath(env.icloudContainerPath);
+		const rel = norm === normCloud ? '' : norm.slice(normCloud.length + 1);
+		return `icloud:${rel}`;
+	}
+	const legacyMatch = LEGACY_IOS_BOOKS_CONTAINER_RE.exec(norm);
+	if (legacyMatch) {
+		return `local:${legacyMatch[1] ?? ''}`;
+	}
+	return norm;
+}
+
+/**
+ * Resolves a portable book reference (`local:<rel>`, `icloud:<rel>`), a legacy
+ * iOS container-UUID local path, or an external bookmark path into the current
+ * runtime's absolute path.
+ */
+export function fromPortableBookRef(ref: string, env?: BookLocationEnv): string {
+	if (!ref) {
+		return '';
+	}
+	if (ref.startsWith('local:')) {
+		const rel = normalizePosixPath(ref.slice('local:'.length)).replace(/^\/+/, '');
+		if (!env?.localBooksPath) {
+			return ref;
+		}
+		return rel ? joinPath(env.localBooksPath, rel) : normalizePosixPath(env.localBooksPath);
+	}
+	if (ref.startsWith('icloud:')) {
+		const rel = normalizePosixPath(ref.slice('icloud:'.length)).replace(/^\/+/, '');
+		if (!env?.icloudContainerPath) {
+			return ref;
+		}
+		return rel ? joinPath(env.icloudContainerPath, rel) : normalizePosixPath(env.icloudContainerPath);
+	}
+	const norm = normalizePosixPath(ref);
+	const legacyMatch = LEGACY_IOS_BOOKS_CONTAINER_RE.exec(norm);
+	if (legacyMatch && env?.localBooksPath) {
+		const rel = legacyMatch[1] ?? '';
+		return rel ? joinPath(env.localBooksPath, rel) : normalizePosixPath(env.localBooksPath);
+	}
+	return norm;
+}
+
 export function validateBookPath(relPath: string): string {
 	if (leadsOut(relPath) || relPath.startsWith('/') || /^[A-Za-z]:/.test(relPath) || relPath.includes('\0')) {
 		throw new Error(zh.outsideBook);

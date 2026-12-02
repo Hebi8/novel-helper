@@ -25,11 +25,28 @@ import { defaults, type SettingKey, type Settings } from '../shared/defaults';
 import { errorMessage } from '../shared/errors';
 import { assistantMessages as m, zh } from '../shared/strings';
 import type { Blocked } from '../storage/snapshotStore';
-import type { IosNativeBridge } from './bridgeTypes';
-import { base64ToBytes, bytesToBase64, dirnamePath, joinPath, normalizePosixPath, sha256Hex, sha256Text, validateBookPath } from './utils';
+import type { IosBridgeError, IosNativeBridge } from './bridgeTypes';
+import {
+	base64ToBytes,
+	bytesToBase64,
+	dirnamePath,
+	fromPortableBookRef,
+	joinPath,
+	normalizePosixPath,
+	sha256Hex,
+	sha256Text,
+	toPortableBookRef,
+	validateBookPath,
+	type BookLocationEnv,
+} from './utils';
 
-export function mobileBookId(root: string): string {
+export function legacyMobileBookId(root: string): string {
 	return sha256Text(normalizePosixPath(root)).slice(0, 16);
+}
+
+export function mobileBookId(root: string, env?: BookLocationEnv): string {
+	const key = env ? toPortableBookRef(root, env) : normalizePosixPath(root);
+	return sha256Text(key).slice(0, 16);
 }
 
 export class MobileSettingsStore {
@@ -201,10 +218,11 @@ export class MobileWordCountStore {
 	constructor(
 		private readonly bridge: IosNativeBridge,
 		private readonly now: () => Date = () => new Date(),
+		private readonly env?: BookLocationEnv,
 	) {}
 
 	private relPath(root: string): string {
-		return `word-counts/${mobileBookId(root)}.json`;
+		return `word-counts/${mobileBookId(root, this.env)}.json`;
 	}
 
 	private async loadEntry(root: string, fallbackTotal: number): Promise<StoredBookWords> {
@@ -213,7 +231,14 @@ export class MobileWordCountStore {
 		if (cached) {
 			return cached;
 		}
-		const raw = await this.bridge.appDataRead(this.relPath(norm));
+		const primaryRel = this.relPath(norm);
+		let raw = await this.bridge.appDataRead(primaryRel);
+		if (raw === null && this.env) {
+			const legacyRel = `word-counts/${legacyMobileBookId(norm)}.json`;
+			if (legacyRel !== primaryRel) {
+				raw = await this.bridge.appDataRead(legacyRel);
+			}
+		}
 		let entry: StoredBookWords;
 		if (raw !== null) {
 			try {
@@ -287,7 +312,28 @@ export class MobileWindowStore {
 	value: MobileWindowData = { open: [], recent: [], books: {} };
 	private saving: Promise<void> = Promise.resolve();
 
-	constructor(private readonly bridge: IosNativeBridge) {}
+	constructor(
+		private readonly bridge: IosNativeBridge,
+		private readonly env?: BookLocationEnv,
+	) {}
+
+	private decodeRef(ref: string): string {
+		return fromPortableBookRef(ref, this.env);
+	}
+
+	private encodeRef(root: string): string {
+		return this.env ? toPortableBookRef(root, this.env) : normalizePosixPath(root);
+	}
+
+	private dedupeList(items: readonly string[]): string[] {
+		const out: string[] = [];
+		for (const item of items) {
+			if (item && !out.includes(item)) {
+				out.push(item);
+			}
+		}
+		return out;
+	}
 
 	async load(): Promise<void> {
 		const raw = await this.bridge.appDataRead('windows.json');
@@ -296,11 +342,20 @@ export class MobileWindowStore {
 		}
 		try {
 			const parsed = JSON.parse(raw) as Partial<MobileWindowData>;
+			const decodedBooks: Record<string, SessionState> = {};
+			if (parsed.books && typeof parsed.books === 'object') {
+				for (const [key, session] of Object.entries(parsed.books)) {
+					const resolved = this.decodeRef(key);
+					if (resolved) {
+						decodedBooks[resolved] = session;
+					}
+				}
+			}
 			this.value = {
-				open: Array.isArray(parsed.open) ? parsed.open.map(normalizePosixPath) : [],
-				active: typeof parsed.active === 'string' ? normalizePosixPath(parsed.active) : undefined,
-				recent: Array.isArray(parsed.recent) ? parsed.recent.map(normalizePosixPath) : [],
-				books: parsed.books && typeof parsed.books === 'object' ? parsed.books : {},
+				open: Array.isArray(parsed.open) ? this.dedupeList(parsed.open.map((item) => this.decodeRef(String(item)))) : [],
+				active: typeof parsed.active === 'string' ? this.decodeRef(parsed.active) || undefined : undefined,
+				recent: Array.isArray(parsed.recent) ? this.dedupeList(parsed.recent.map((item) => this.decodeRef(String(item)))) : [],
+				books: decodedBooks,
 			};
 		} catch {
 			// Fall back to empty state.
@@ -308,10 +363,24 @@ export class MobileWindowStore {
 	}
 
 	private persist(): Promise<void> {
-		const payload = JSON.stringify(this.value, null, 2);
+		const encodedBooks: Record<string, SessionState> = {};
+		for (const [root, session] of Object.entries(this.value.books)) {
+			encodedBooks[this.encodeRef(root)] = session;
+		}
+		const serialized: MobileWindowData = {
+			open: this.dedupeList(this.value.open.map((item) => this.encodeRef(item))),
+			...(this.value.active ? { active: this.encodeRef(this.value.active) } : {}),
+			recent: this.dedupeList(this.value.recent.map((item) => this.encodeRef(item))),
+			books: encodedBooks,
+		};
+		const payload = JSON.stringify(serialized, null, 2);
 		const next = this.saving.then(() => this.bridge.appDataWriteAtomic('windows.json', payload));
 		this.saving = next.catch(() => {});
 		return next;
+	}
+
+	save(): Promise<void> {
+		return this.persist();
 	}
 
 	opened(root: string): Promise<void> {
@@ -383,10 +452,12 @@ export interface MobileSnapshotSeed {
 
 export class MobileSnapshotStore {
 	private readonly baseDir: string;
+	private readonly legacyDir?: string;
 	private readonly objectsDir: string;
 	private readonly turnsDir: string;
 	private readonly timedFile: string;
 	private readonly bookFile: string;
+	private legacyMigrated = false;
 	private queue: Promise<void> = Promise.resolve();
 	readonly story: string;
 
@@ -395,13 +466,65 @@ export class MobileSnapshotStore {
 		private readonly bridge: IosNativeBridge,
 		private readonly keep: () => number,
 		private readonly timedKeep: () => number = () => 100,
+		private readonly env?: BookLocationEnv,
 	) {
 		this.story = normalizePosixPath(story);
-		this.baseDir = `snapshots/${mobileBookId(this.story)}`;
+		const portableId = mobileBookId(this.story, this.env);
+		const legacyId = legacyMobileBookId(this.story);
+		this.baseDir = `snapshots/${portableId}`;
+		this.legacyDir = this.env && legacyId !== portableId ? `snapshots/${legacyId}` : undefined;
 		this.objectsDir = `${this.baseDir}/objects`;
 		this.turnsDir = `${this.baseDir}/turns`;
 		this.timedFile = `${this.baseDir}/timed.json`;
 		this.bookFile = `${this.baseDir}/book.json`;
+	}
+
+	private async ensureLegacyMigrated(): Promise<void> {
+		if (this.legacyMigrated || !this.legacyDir) {
+			this.legacyMigrated = true;
+			return;
+		}
+		this.legacyMigrated = true;
+		const [hasBook, hasTurns, hasTimed] = await Promise.all([
+			this.bridge.appDataRead(this.bookFile),
+			this.bridge.appDataList(this.turnsDir),
+			this.bridge.appDataRead(this.timedFile),
+		]);
+		if (hasBook !== null || hasTurns.length > 0 || hasTimed !== null) {
+			return;
+		}
+		const legacyObjectsDir = `${this.legacyDir}/objects`;
+		const legacyTurnsDir = `${this.legacyDir}/turns`;
+		const legacyTimedFile = `${this.legacyDir}/timed.json`;
+		const legacyBookFile = `${this.legacyDir}/book.json`;
+		const [legacyBook, legacyTurns, legacyTimed, legacyObjects] = await Promise.all([
+			this.bridge.appDataRead(legacyBookFile),
+			this.bridge.appDataList(legacyTurnsDir),
+			this.bridge.appDataRead(legacyTimedFile),
+			this.bridge.appDataList(legacyObjectsDir),
+		]);
+		if (legacyBook === null && legacyTurns.length === 0 && legacyTimed === null) {
+			return;
+		}
+		for (const name of legacyObjects) {
+			const data = await this.bridge.appDataRead(`${legacyObjectsDir}/${name}`);
+			if (data !== null) {
+				await this.bridge.appDataWriteAtomic(`${this.objectsDir}/${name}`, data);
+			}
+		}
+		for (const name of legacyTurns) {
+			const data = await this.bridge.appDataRead(`${legacyTurnsDir}/${name}`);
+			if (data !== null) {
+				await this.bridge.appDataWriteAtomic(`${this.turnsDir}/${name}`, data);
+			}
+		}
+		if (legacyTimed !== null) {
+			await this.bridge.appDataWriteAtomic(this.timedFile, legacyTimed);
+		}
+		await this.bridge.appDataWriteAtomic(
+			this.bookFile,
+			`${JSON.stringify({ root: this.env ? toPortableBookRef(this.story, this.env) : this.story }, null, 2)}\n`,
+		);
 	}
 
 	private exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -444,6 +567,7 @@ export class MobileSnapshotStore {
 	}
 
 	async read(hash: string): Promise<Uint8Array> {
+		await this.ensureLegacyMigrated();
 		const raw = await this.bridge.appDataRead(this.objectRel(hash));
 		if (raw === null) {
 			throw new Error(`missing snapshot object: ${hash}`);
@@ -456,8 +580,13 @@ export class MobileSnapshotStore {
 		let entries;
 		try {
 			entries = await this.bridge.fsReaddir(dir);
-		} catch {
-			return;
+		} catch (error) {
+			const code = (error as IosBridgeError | undefined)?.code;
+			// Only ignore a vanished child directory; never silently treat an unreadable folder or missing root as empty.
+			if (relative && (code === 'ENOENT' || code === 'ENOTDIR')) {
+				return;
+			}
+			throw error;
 		}
 		for (const entry of entries) {
 			if (entry.isSymbolicLink) {
@@ -470,11 +599,29 @@ export class MobileSnapshotStore {
 				}
 			} else if (entry.isFile) {
 				const full = joinPath(this.story, child);
-				const st = await this.bridge.fsStat(full);
+				let st;
+				try {
+					st = await this.bridge.fsStat(full);
+				} catch (error) {
+					const code = (error as IosBridgeError | undefined)?.code;
+					if (code === 'ENOENT' || code === 'ENOTDIR') {
+						continue;
+					}
+					throw error;
+				}
 				if (!st.exists || st.size > MAX_FILE_BYTES) {
 					continue;
 				}
-				const read = await this.bridge.fsReadFile(full);
+				let read;
+				try {
+					read = await this.bridge.fsReadFile(full);
+				} catch (error) {
+					const code = (error as IosBridgeError | undefined)?.code;
+					if (code === 'ENOENT' || code === 'ENOTDIR') {
+						continue;
+					}
+					throw error;
+				}
 				if (!read.exists || read.base64 === undefined) {
 					continue;
 				}
@@ -500,8 +647,10 @@ export class MobileSnapshotStore {
 	}
 
 	private async scanAll(): Promise<Manifest> {
+		await this.ensureLegacyMigrated();
 		if ((await this.bridge.appDataRead(this.bookFile)) === null) {
-			await this.bridge.appDataWriteAtomic(this.bookFile, `${JSON.stringify({ root: this.story }, null, 2)}\n`);
+			const storedRoot = this.env ? toPortableBookRef(this.story, this.env) : this.story;
+			await this.bridge.appDataWriteAtomic(this.bookFile, `${JSON.stringify({ root: storedRoot }, null, 2)}\n`);
 		}
 		const manifest: Manifest = {};
 		await this.walk('', async (child, content) => {
@@ -511,6 +660,7 @@ export class MobileSnapshotStore {
 	}
 
 	private async listTurns(): Promise<SnapshotRecord[]> {
+		await this.ensureLegacyMigrated();
 		const names = await this.bridge.appDataList(this.turnsDir);
 		const records: SnapshotRecord[] = [];
 		for (const name of names) {
@@ -530,6 +680,7 @@ export class MobileSnapshotStore {
 	}
 
 	private async listTimed(): Promise<SnapshotRecord[]> {
+		await this.ensureLegacyMigrated();
 		const text = await this.bridge.appDataRead(this.timedFile);
 		if (text === null) {
 			return [];
@@ -558,6 +709,7 @@ export class MobileSnapshotStore {
 	}
 
 	async get(id: number): Promise<SnapshotRecord | undefined> {
+		await this.ensureLegacyMigrated();
 		if (id <= TIMED_ID_START) {
 			const raw = await this.bridge.appDataRead(this.recordRel(id));
 			const parsed = raw ? parseRecord(raw) : undefined;
@@ -853,6 +1005,7 @@ export class MobileBookSnapshots {
 		private readonly settings: () => Settings,
 		private readonly busy: (root: string) => boolean | Promise<boolean> = () => false,
 		private readonly onError?: (root: string, message: string) => void,
+		private readonly env?: BookLocationEnv,
 	) {}
 
 	store(root: string): MobileSnapshotStore {
@@ -864,6 +1017,7 @@ export class MobileBookSnapshots {
 				this.bridge,
 				() => this.settings()['assistant.snapshots.keep'],
 				() => this.settings()['snapshots.keep'],
+				this.env,
 			);
 			this.stores.set(norm, store);
 		}

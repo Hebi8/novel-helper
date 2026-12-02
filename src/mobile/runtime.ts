@@ -49,10 +49,11 @@ import {
 	mobileTrashPlan,
 	readBridgeBytes,
 } from './bookIndex';
-import type { IosEnvironment, IosNativeBridge } from './bridgeTypes';
+import type { IosBridgeError, IosEnvironment, IosNativeBridge } from './bridgeTypes';
 import { resolveMobileProviderKey } from './buoys';
 import { MobileCompletionService } from './completion';
 import {
+	legacyMobileBookId,
 	MobileBookSnapshots,
 	mobileBookId,
 	MobileSettingsStore,
@@ -61,7 +62,7 @@ import {
 	MobileWordCountStore,
 	shouldRecordRevert,
 } from './stores';
-import { createBridgeHttpTransport, dirnamePath, joinPath, normalizePosixPath, validateBookPath } from './utils';
+import { createBridgeHttpTransport, dirnamePath, isUnderPath, joinPath, normalizePosixPath, validateBookPath } from './utils';
 
 export interface MobileHostAPI {
 	environment(): Promise<IosEnvironment>;
@@ -106,8 +107,8 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 	const env = await bridge.getEnvironment();
 	const settingsStore = new MobileSettingsStore(bridge);
 	const usageStore = new MobileUsageStore(bridge);
-	const wordStore = new MobileWordCountStore(bridge);
-	const windowStore = new MobileWindowStore(bridge);
+	const wordStore = new MobileWordCountStore(bridge, undefined, env);
+	const windowStore = new MobileWindowStore(bridge, env);
 	await Promise.all([settingsStore.load(), usageStore.loadSafe(), windowStore.load()]);
 
 	const tabs: MobileBookTab[] = [];
@@ -118,7 +119,9 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 	let closing = false;
 	let locked = false;
 	const busyBooks = new Set<string>();
-	let flushResolver: ((saved: boolean) => void) | undefined;
+	const closingTabs = new Set<number>();
+	const openingRoots = new Map<string, Promise<OpenResult>>();
+	let activeFlush: { tabId: number; promise: Promise<boolean>; resolve: (saved: boolean) => void } | undefined;
 
 	// Event listener registries
 	const tabListeners = new Set<(state: TabBarState) => void>();
@@ -201,22 +204,33 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 		if (commandListeners.size === 0) {
 			return true;
 		}
-		return new Promise<boolean>((resolve) => {
-			let settled = false;
+		const current = activeTab();
+		if (!current || current.kind !== 'book') {
+			return true;
+		}
+		if (activeFlush && activeFlush.tabId === current.id) {
+			return activeFlush.promise;
+		}
+		let resolveFn!: (saved: boolean) => void;
+		let settled = false;
+		const tabId = current.id;
+		const promise = new Promise<boolean>((resolve) => {
 			const done = (saved: boolean) => {
 				if (!settled) {
 					settled = true;
 					clearTimeout(timer);
-					if (flushResolver === done) {
-						flushResolver = undefined;
+					if (activeFlush?.promise === promise) {
+						activeFlush = undefined;
 					}
 					resolve(saved);
 				}
 			};
-			flushResolver = done;
-			const timer = setTimeout(() => done(true), FLUSH_TIMEOUT_MS);
-			emitCommand('flush');
+			resolveFn = done;
+			const timer = setTimeout(() => done(false), FLUSH_TIMEOUT_MS);
 		});
+		activeFlush = { tabId, promise, resolve: resolveFn };
+		emitCommand('flush');
+		return promise;
 	};
 
 	const isAssistantBusy = (root: string): boolean => {
@@ -234,6 +248,7 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 				emitNotice(message);
 			}
 		},
+		env,
 	);
 
 	const completion = new MobileCompletionService(bridge, settingsStore, usageStore);
@@ -250,7 +265,10 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 
 	const createAssistantForTab = (tab: MobileBookTab, index: MobileBookIndex): ApiAssistant => {
 		const root = index.root;
-		const sessionRelPath = `assistant/${mobileBookId(root)}.json`;
+		const portableId = mobileBookId(root, env);
+		const legacyId = legacyMobileBookId(root);
+		const sessionRelPath = `assistant/${portableId}.json`;
+		const legacySessionRelPath = `assistant/${legacyId}.json`;
 		const adapter: BookHostAdapter = {
 			names: async () => mobileBookNames(index),
 			settings: () => settingsStore.get(),
@@ -296,7 +314,19 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 			beginTurnSnapshot: (title) => snapshots.store(root).begin({ kind: 'turn', title }),
 			finishTurnSnapshot: (id) => snapshots.store(root).finish(id),
 			isReverting: () => snapshots.isReverting(root),
-			loadSession: async () => (await bridge.appDataRead(sessionRelPath)) ?? undefined,
+			loadSession: async () => {
+				const current = await bridge.appDataRead(sessionRelPath);
+				if (current !== null) {
+					return current;
+				}
+				if (legacySessionRelPath !== sessionRelPath) {
+					const legacy = await bridge.appDataRead(legacySessionRelPath);
+					if (legacy !== null) {
+						return legacy;
+					}
+				}
+				return undefined;
+			},
 			saveSession: async (json) => bridge.appDataWriteAtomic(sessionRelPath, json),
 			recordUsage: async (modelKey, usage, cost) => {
 				await usageStore.add(modelKey, usage, cost);
@@ -466,78 +496,128 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 			target = picked;
 		}
 		const norm = normalizePosixPath(target);
-		const existing = tabs.find((tab) => tab.root === norm);
-		if (existing) {
-			if (existing.id !== activeId) {
-				await selectTab(existing.id);
+		const inFlight = openingRoots.get(norm);
+		if (inFlight) {
+			return inFlight;
+		}
+		const task = (async (): Promise<OpenResult> => {
+			const existing = tabs.find((tab) => tab.root === norm);
+			if (existing) {
+				if (existing.id !== activeId) {
+					const switched = await selectTab(existing.id);
+					if (!switched) {
+						return { kind: 'cancelled' };
+					}
+				}
+				return { kind: 'opened' };
 			}
+
+			let prepared;
+			try {
+				prepared = await mobilePrepareOpen(bridge, norm, settingsStore.get(), env.icloudContainerPath, selected);
+			} catch (error) {
+				return { kind: 'error', message: errorMessage(error) };
+			}
+
+			if (prepared.roots) {
+				const res: OpenResult = { kind: 'choices', roots: prepared.roots };
+				const current = activeTab();
+				if (current) {
+					current.openResult = res;
+				}
+				openResultListeners.forEach((listener) => listener(res));
+				return res;
+			}
+			if (prepared.initialize) {
+				const res: OpenResult = { kind: 'empty', root: prepared.root };
+				const current = activeTab();
+				if (current) {
+					current.openResult = res;
+				}
+				openResultListeners.forEach((listener) => listener(res));
+				return res;
+			}
+			const index = prepared.index!;
+			const current = activeTab();
+			if (current && current.kind === 'book') {
+				const saved = await requestFlush();
+				if (!saved) {
+					index.dispose();
+					emitNotice(zh.assistantSaveFailed);
+					return { kind: 'cancelled' };
+				}
+			}
+			const existingAfterFlush = tabs.find((tab) => tab.root === norm);
+			if (existingAfterFlush) {
+				index.dispose();
+				if (existingAfterFlush.id !== activeId) {
+					const switched = await selectTab(existingAfterFlush.id);
+					if (!switched) {
+						return { kind: 'cancelled' };
+					}
+				}
+				return { kind: 'opened' };
+			}
+			const currentAfterFlush = activeTab();
+			let targetTab: MobileBookTab;
+			if (!openInNewTab && currentAfterFlush && currentAfterFlush.kind === 'welcome') {
+				targetTab = currentAfterFlush;
+			} else {
+				targetTab = {
+					id: nextId++,
+					renderKey: nextRenderKey++,
+					kind: 'book',
+					root: index.root,
+					title: index.title,
+				};
+				tabs.push(targetTab);
+			}
+			await attachBookToTab(targetTab, index);
+			activeId = targetTab.id;
+			await windowStore.opened(index.root);
+			emitTabBar();
+			emitActiveRender();
 			return { kind: 'opened' };
-		}
-
-		let prepared;
-		try {
-			prepared = await mobilePrepareOpen(bridge, norm, settingsStore.get(), env.icloudContainerPath, selected);
-		} catch (error) {
-			return { kind: 'error', message: errorMessage(error) };
-		}
-
-		if (prepared.roots) {
-			const res: OpenResult = { kind: 'choices', roots: prepared.roots };
-			const current = activeTab();
-			if (current) {
-				current.openResult = res;
+		})();
+		openingRoots.set(norm, task);
+		void task.finally(() => {
+			if (openingRoots.get(norm) === task) {
+				openingRoots.delete(norm);
 			}
-			openResultListeners.forEach((listener) => listener(res));
-			return res;
-		}
-		if (prepared.initialize) {
-			const res: OpenResult = { kind: 'empty', root: prepared.root };
-			const current = activeTab();
-			if (current) {
-				current.openResult = res;
-			}
-			openResultListeners.forEach((listener) => listener(res));
-			return res;
-		}
-		const index = prepared.index!;
-		const current = activeTab();
-		if (current && current.kind === 'book') {
-			await requestFlush();
-		}
-		let targetTab: MobileBookTab;
-		if (!openInNewTab && current && current.kind === 'welcome') {
-			targetTab = current;
-		} else {
-			targetTab = {
-				id: nextId++,
-				renderKey: nextRenderKey++,
-				kind: 'book',
-				root: index.root,
-				title: index.title,
-			};
-			tabs.push(targetTab);
-		}
-		await attachBookToTab(targetTab, index);
-		activeId = targetTab.id;
-		await windowStore.opened(index.root);
-		emitTabBar();
-		emitActiveRender();
-		return { kind: 'opened' };
+		});
+		return task;
 	};
 
-	const selectTab = async (id: number): Promise<void> => {
-		if (locked || id === activeId) {
-			return;
+	const selectTab = async (id: number): Promise<boolean> => {
+		if (locked) {
+			return false;
+		}
+		if (id === activeId) {
+			return true;
+		}
+		if (!tabs.some((tab) => tab.id === id)) {
+			return false;
+		}
+		const current = activeTab();
+		if (current && current.kind === 'book') {
+			const saved = await requestFlush();
+			if (!saved) {
+				emitNotice(zh.assistantSaveFailed);
+				return false;
+			}
+		}
+		if (locked) {
+			return false;
 		}
 		const target = tabs.find((tab) => tab.id === id);
 		if (!target) {
-			return;
+			return false;
 		}
-		await requestFlush();
 		activeId = target.id;
 		await windowStore.setActive(target.root);
 		emitTabBar();
 		emitActiveRender();
+		return true;
 	};
 
 	const closeTab = async (id?: number): Promise<void> => {
@@ -545,40 +625,52 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 			return;
 		}
 		const targetId = id ?? activeId;
-		const idx = tabs.findIndex((tab) => tab.id === targetId);
-		if (idx < 0) {
+		if (closingTabs.has(targetId)) {
 			return;
 		}
-		const target = tabs[idx];
-		if (target.kind === 'welcome') {
+		const initialTarget = tabs.find((tab) => tab.id === targetId);
+		if (!initialTarget || initialTarget.kind === 'welcome') {
 			return;
 		}
-		if (target.id === activeId) {
-			setClosing(true);
-			const saved = await requestFlush();
-			setClosing(false);
-			if (!saved) {
-				emitNotice(zh.assistantSaveFailed);
+		closingTabs.add(targetId);
+		try {
+			if (initialTarget.id === activeId) {
+				setClosing(true);
+				const saved = await requestFlush();
+				setClosing(false);
+				if (!saved) {
+					emitNotice(zh.assistantSaveFailed);
+					return;
+				}
+			}
+			const target = tabs.find((tab) => tab.id === targetId);
+			if (!target) {
 				return;
 			}
+			if (target.assistant?.isBusy()) {
+				await target.assistant.stop();
+			}
+			await detachTabResources(target, true);
+			const idx = tabs.findIndex((tab) => tab.id === targetId);
+			if (idx < 0) {
+				return;
+			}
+			tabs.splice(idx, 1);
+			if (target.root) {
+				await windowStore.closed(target.root);
+			}
+			if (!tabs.length) {
+				ensureWelcomeTab();
+			} else if (activeId === target.id) {
+				const nextTab = tabs[Math.min(idx, tabs.length - 1)];
+				activeId = nextTab.id;
+				await windowStore.setActive(nextTab.root);
+			}
+			emitTabBar();
+			emitActiveRender();
+		} finally {
+			closingTabs.delete(targetId);
 		}
-		if (target.assistant?.isBusy()) {
-			await target.assistant.stop();
-		}
-		await detachTabResources(target, true);
-		tabs.splice(idx, 1);
-		if (target.root) {
-			await windowStore.closed(target.root);
-		}
-		if (!tabs.length) {
-			ensureWelcomeTab();
-		} else if (activeId === target.id) {
-			const nextTab = tabs[Math.min(idx, tabs.length - 1)];
-			activeId = nextTab.id;
-			await windowStore.setActive(nextTab.root);
-		}
-		emitTabBar();
-		emitActiveRender();
 	};
 
 	const listICloudEntries = async (): Promise<ListedBook[]> => {
@@ -610,11 +702,39 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 	// Subscribe to native push events (FS changes, iCloud sync updates, app backgrounding).
 	const offNativeEvents = bridge.onEvent((event) => {
 		if (event.type === 'bookFilesChanged') {
-			const normRoot = normalizePosixPath(event.root);
-			const tab = tabs.find((item) => item.root === normRoot);
-			if (tab?.index) {
-				const task = event.paths?.length ? tab.index.refreshPaths(event.paths) : tab.index.refreshAll();
-				void task.catch((err) => console.error('Failed to refresh native book change:', err));
+			const normEventRoot = normalizePosixPath(event.root);
+			for (const tab of tabs) {
+				if (!tab.index || !tab.root) {
+					continue;
+				}
+				const normTabRoot = normalizePosixPath(tab.root);
+				if (normTabRoot === normEventRoot) {
+					const task = event.paths?.length ? tab.index.refreshPaths(event.paths) : tab.index.refreshAll();
+					void task.catch((err) => console.error('Failed to refresh native book change:', err));
+				} else if (isUnderPath(normTabRoot, normEventRoot)) {
+					if (event.paths?.length) {
+						const relPrefix = normEventRoot === '/' ? normTabRoot.slice(1) : normTabRoot.slice(normEventRoot.length + 1);
+						let fullRefresh = false;
+						const mapped: string[] = [];
+						for (const rawPath of event.paths) {
+							const clean = normalizePosixPath(rawPath).replace(/^\/+/, '');
+							if (clean === relPrefix) {
+								fullRefresh = true;
+								break;
+							}
+							if (clean.startsWith(`${relPrefix}/`)) {
+								mapped.push(clean.slice(relPrefix.length + 1));
+							}
+						}
+						if (fullRefresh) {
+							void tab.index.refreshAll().catch((err) => console.error('Failed to refresh native book change:', err));
+						} else if (mapped.length) {
+							void tab.index.refreshPaths(mapped).catch((err) => console.error('Failed to refresh native book change:', err));
+						}
+					} else {
+						void tab.index.refreshAll().catch((err) => console.error('Failed to refresh native book change:', err));
+					}
+				}
 			}
 		} else if (event.type === 'icloudBooksChanged') {
 			void mobileBookEntries(bridge, event.roots, env.icloudContainerPath)
@@ -623,9 +743,22 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 				})
 				.catch(() => {});
 		} else if (event.type === 'appLifecycle') {
-			if (event.state === 'willResignActive' || event.state === 'didEnterBackground') {
+			if (event.state === 'willResignActive') {
 				emitCommand('blur');
 				void requestFlush().then(() => snapshots.drain());
+			} else if (event.state === 'didEnterBackground') {
+				emitCommand('blur');
+				void (async () => {
+					try {
+						await requestFlush();
+						await snapshots.drain();
+						await windowStore.save();
+					} catch (err) {
+						console.error('Background lifecycle flush failed:', err);
+					} finally {
+						await bridge.lifecycleFlushComplete?.().catch(() => {});
+					}
+				})();
 			}
 		}
 	});
@@ -982,7 +1115,7 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 				}
 			},
 			flushed: (saved = true) => {
-				flushResolver?.(saved);
+				activeFlush?.resolve(saved);
 			},
 			close: () => {
 				void closeTab();
@@ -1002,7 +1135,9 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 		},
 		tabs: {
 			state: async () => tabBarState(),
-			select: (id) => selectTab(id),
+			select: async (id) => {
+				await selectTab(id);
+			},
 			selectIndex: async (index) => {
 				const target = tabs[index];
 				if (target) {
@@ -1082,8 +1217,15 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 		environment: async () => ({ ...env }),
 		listLocalBooks: () => listLocalEntries(),
 		createBook: async (input) => {
-			const { root } = await bridge.createBookFolder(input);
-			return openRootInMode(root, false, false);
+			try {
+				const { root } = await bridge.createBookFolder(input);
+				return openRootInMode(root, false, false);
+			} catch (error) {
+				if ((error as IosBridgeError).code === 'EEXIST') {
+					return { kind: 'error', message: zh.bookAlreadyExists };
+				}
+				throw error;
+			}
 		},
 		pickExistingFolder: () => openRootInMode(undefined, false, false),
 		openNewBookSheet: () => {

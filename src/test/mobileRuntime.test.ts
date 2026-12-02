@@ -1,10 +1,11 @@
 import * as assert from 'node:assert/strict';
 import { after, describe, test } from 'node:test';
 import { buoyPath } from '../core/buoy';
-import { createWebKitBridge } from '../mobile/bridgeTypes';
+import { createWebKitBridge, type IosBridgeError } from '../mobile/bridgeTypes';
 import { createDemoIosBridge, createMemoryIosBridge } from '../mobile/mockBridge';
 import { createMobileRuntime } from '../mobile/runtime';
-import { bytesToBase64, utf8ToBytes } from '../mobile/utils';
+import { MobileSnapshotStore } from '../mobile/stores';
+import { bytesToBase64, fromPortableBookRef, toPortableBookRef, utf8ToBytes } from '../mobile/utils';
 import {
 	ANTHROPIC_END,
 	ANTHROPIC_START,
@@ -448,6 +449,310 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 			assert.equal(bridge.getFileText(`${bookRoot}/${ch1}`), editedByAssistant);
 		} finally {
 			runtime.dispose();
+		}
+	});
+
+	test('requestFlush() === false blocks tab switch/open/close, coalesces concurrent flushes, and didEnterBackground signals lifecycleFlushComplete', async () => {
+		const bridge = createDemoIosBridge();
+		const runtime = await createMobileRuntime(bridge);
+		try {
+			const { api } = runtime;
+			await api.book.open('/iCloud/Documents/雾港');
+			await api.tabs.openBook('/Local/Books/海风手记');
+			let state = await api.tabs.state();
+			const tabFog = state.tabs.find((t) => t.title === '雾港')!;
+			const tabSea = state.tabs.find((t) => t.title === '海风手记')!;
+			assert.equal(tabSea.active, true);
+
+			// Mount a command listener that rejects flush (`flushed(false)`).
+			let flushCount = 0;
+			let allowFlush = false;
+			const notices: string[] = [];
+			const offNotice = api.window.onNotice((msg) => notices.push(msg));
+			const offCmd = api.window.onCommand((cmd) => {
+				if (cmd === 'flush') {
+					flushCount++;
+					setTimeout(() => api.window.flushed(allowFlush), 10);
+				}
+			});
+
+			// 1. selectTab aborted when flush fails.
+			await api.tabs.select(tabFog.id);
+			state = await api.tabs.state();
+			assert.equal(state.tabs.find((t) => t.active)?.id, tabSea.id);
+			assert.ok(notices.length >= 1);
+
+			// 2. closeTab aborted when flush fails.
+			await api.tabs.close(tabSea.id);
+			state = await api.tabs.state();
+			assert.equal(state.tabs.length, 2);
+			assert.equal(state.tabs.find((t) => t.active)?.id, tabSea.id);
+
+			// 3. openBook (new book) aborted when flush fails.
+			bridge.setFile('/Local/Books/新书/.novel-helper/project.json', JSON.stringify({ version: 1, title: '新书', language: 'zh' }));
+			const openRes = await api.book.open('/Local/Books/新书');
+			assert.equal(openRes.kind, 'cancelled');
+			state = await api.tabs.state();
+			assert.equal(state.tabs.length, 2);
+			assert.equal(state.tabs.find((t) => t.active)?.id, tabSea.id);
+
+			// 4. Coalescing: rapid willResignActive + didEnterBackground only emit one flush and call lifecycleFlushComplete once done.
+			allowFlush = true;
+			const beforeFlush = flushCount;
+			bridge.emitEvent({ type: 'appLifecycle', state: 'willResignActive' });
+			bridge.emitEvent({ type: 'appLifecycle', state: 'didEnterBackground' });
+			await new Promise((r) => setTimeout(r, 60));
+			assert.equal(flushCount - beforeFlush, 1, 'concurrent flushes for active tab should coalesce');
+			assert.equal(bridge.lifecycleFlushCount, 1);
+
+			offCmd();
+			offNotice();
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	test('concurrent closeTab(id) and concurrent openBook(root) deduplicate safely without splicing the wrong tab', async () => {
+		const bridge = createDemoIosBridge();
+		bridge.setFile('/Local/Books/第三本/.novel-helper/project.json', JSON.stringify({ version: 1, title: '第三本', language: 'zh' }));
+		const runtime = await createMobileRuntime(bridge);
+		try {
+			const { api } = runtime;
+			// Concurrent opens for the exact same root must create only one tab.
+			await Promise.all([api.book.open('/iCloud/Documents/雾港'), api.book.open('/iCloud/Documents/雾港')]);
+			await Promise.all([api.tabs.openBook('/Local/Books/海风手记'), api.tabs.openBook('/Local/Books/海风手记')]);
+			await api.tabs.openBook('/Local/Books/第三本');
+			let state = await api.tabs.state();
+			assert.equal(state.tabs.length, 3);
+			const [tab1, tab2, tab3] = state.tabs;
+
+			// Duplicate closeTab on tab1 AND simultaneous closeTab on tab2 must remove only tab1 and tab2, keeping tab3 intact.
+			await Promise.all([api.tabs.close(tab1.id), api.tabs.close(tab1.id), api.tabs.close(tab2.id)]);
+			state = await api.tabs.state();
+			assert.equal(state.tabs.length, 1);
+			assert.equal(state.tabs[0].id, tab3.id);
+			assert.equal(state.tabs[0].title, '第三本');
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	test('EACCES directory scan aborts snapshot capture and revert instead of trashing chapters, and read errors are not treated as missing', async () => {
+		const bookRoot = '/Local/Books/护稿测试';
+		const ch1 = '正文/第1章.md';
+		const bridge = createMemoryIosBridge({
+			files: {
+				[`${bookRoot}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '护稿测试', language: 'zh' }),
+				[`${bookRoot}/${ch1}`]: '# 第1章\n\n原文。\n',
+			},
+		});
+
+		const store = new MobileSnapshotStore(
+			bookRoot,
+			bridge,
+			() => 20,
+			() => 20,
+		);
+		const snap1 = await store.begin({ kind: 'turn', title: '初始' });
+		bridge.setFile(`${bookRoot}/${ch1}`, '# 第1章\n\n改后。\n');
+		await store.finish(snap1.id);
+
+		// Inject EACCES on reading `正文` directory during snapshot/revert.
+		const origReaddir = bridge.fsReaddir.bind(bridge);
+		let blockReaddir = true;
+		bridge.fsReaddir = async (dir) => {
+			if (blockReaddir && dir.endsWith('/正文')) {
+				const err = new Error('Permission denied') as IosBridgeError;
+				err.code = 'EACCES';
+				throw err;
+			}
+			return origReaddir(dir);
+		};
+
+		await assert.rejects(store.begin({ kind: 'turn', title: '受阻' }), { code: 'EACCES' });
+		await assert.rejects(store.revert(snap1.id), { code: 'EACCES' });
+		// Existing chapter must NEVER have been trashed or touched.
+		assert.equal(bridge.getFileText(`${bookRoot}/${ch1}`), '# 第1章\n\n改后。\n');
+		assert.equal(bridge.trashed.length, 0);
+
+		// Inject ETIMEDOUT on fsReadFile -> MobileBookIndex.read must propagate error instead of returning missing: true.
+		blockReaddir = false;
+		const origRead = bridge.fsReadFile.bind(bridge);
+		const runtime = await createMobileRuntime(bridge);
+		try {
+			await runtime.api.tabs.openBook(bookRoot);
+			bridge.fsReadFile = async (p) => {
+				if (p.endsWith('/第1章.md')) {
+					const err = new Error('iCloud download timed out') as IosBridgeError;
+					err.code = 'ETIMEDOUT';
+					throw err;
+				}
+				return origRead(p);
+			};
+			await assert.rejects(runtime.api.book.read(ch1), { code: 'ETIMEDOUT' });
+			await assert.rejects(runtime.api.book.save(ch1, '覆写', '# 第1章\n\n改后。\n', false), { code: 'ETIMEDOUT' });
+		} finally {
+			bridge.fsReadFile = origRead;
+			await runtime.dispose();
+		}
+	});
+
+	test('coordinated CAS save and fsResolveConflictReplace reject mid-flight modifications and exclusive create rejects existing files', async () => {
+		const bridge = createDemoIosBridge();
+		const bookRoot = '/iCloud/Documents/雾港';
+		const ch1 = '正文/第一卷 雾港/第一幕 来信/第1章 来信.md';
+		const conflictRel = '正文/第一卷 雾港/第一幕 来信/第1章 来信 2.md';
+		bridge.setFile(`${bookRoot}/${conflictRel}`, '# 第1章 来信\n\n冲突版本。\n');
+
+		const runtime = await createMobileRuntime(bridge);
+		try {
+			const { api } = runtime;
+			await api.tabs.openBook(bookRoot);
+			const loaded = await api.book.read(ch1);
+
+			// 1. Mid-flight race between read and fsWriteFileAtomic(expectedSha256): simulate disk changing right before write.
+			const origWrite = bridge.fsWriteFileAtomic.bind(bridge);
+			let racedSave = false;
+			bridge.fsWriteFileAtomic = async (p, data) => {
+				if (!racedSave && p.endsWith('第1章 来信.md') && data.expectedSha256) {
+					racedSave = true;
+					bridge.setFile(p, '# 第1章 来信\n\n同步进来的新内容。\n');
+				}
+				return origWrite(p, data);
+			};
+			const saveRes = await api.book.save(ch1, '# 第1章 来信\n\n我的编辑。\n', loaded.text);
+			bridge.fsWriteFileAtomic = origWrite;
+			assert.equal(racedSave, true);
+			assert.equal(saveRes.saved, false);
+			if (!saveRes.saved) {
+				assert.equal(saveRes.disk, '# 第1章 来信\n\n同步进来的新内容。\n');
+			}
+			assert.equal(bridge.getFileText(`${bookRoot}/${ch1}`), '# 第1章 来信\n\n同步进来的新内容。\n');
+
+			// 2. Coordinated conflict replace rejects if either file changed mid-flight, touching neither file.
+			const diff = await api.book.conflictDiff(conflictRel);
+			const origResolve = bridge.fsResolveConflictReplace!.bind(bridge);
+			bridge.fsResolveConflictReplace = async (input) => {
+				bridge.setFile(input.copyPath, '# 第1章 来信\n\n刚更新的冲突版本。\n');
+				return origResolve(input);
+			};
+			const resolveRes = await api.book.resolveConflict({
+				path: conflictRel,
+				action: 'replace',
+				beforeHash: diff.beforeHash,
+				afterHash: diff.afterHash,
+			});
+			bridge.fsResolveConflictReplace = origResolve;
+			assert.equal(resolveRes.ok, false);
+			if (!resolveRes.ok) {
+				assert.equal(resolveRes.reason, 'changed');
+			}
+			assert.equal(bridge.getFileText(`${bookRoot}/${ch1}`), '# 第1章 来信\n\n同步进来的新内容。\n');
+			assert.equal(bridge.getFileText(`${bookRoot}/${conflictRel}`), '# 第1章 来信\n\n刚更新的冲突版本。\n');
+
+			// 3. Exclusive write rejects overwriting an existing file.
+			await assert.rejects(bridge.fsWriteFileAtomic(`${bookRoot}/${ch1}`, { utf8: 'clash', exclusive: true }), { code: 'EEXIST' });
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	test('portable local:/icloud: book keys survive iOS container UUID changes and parent bookmark events refresh child books', async () => {
+		const envOld = {
+			localBooksPath: '/var/mobile/Containers/Data/Application/UUID-OLD/Documents/Books',
+			icloudContainerPath: '/var/mobile/Library/Mobile Documents/iCloud~io~github~hebi8~novelhelper/Documents',
+		};
+		const envNew = {
+			localBooksPath: '/var/mobile/Containers/Data/Application/UUID-NEW/Documents/Books',
+			icloudContainerPath: envOld.icloudContainerPath,
+		};
+
+		// Pure ref round-trip + legacy raw UUID path normalization.
+		assert.equal(toPortableBookRef(`${envOld.localBooksPath}/海风手记`, envOld), 'local:海风手记');
+		assert.equal(fromPortableBookRef('local:海风手记', envNew), `${envNew.localBooksPath}/海风手记`);
+		assert.equal(fromPortableBookRef(`${envOld.localBooksPath}/海风手记`, envNew), `${envNew.localBooksPath}/海风手记`);
+		assert.equal(toPortableBookRef(`${envOld.icloudContainerPath}/雾港`, envOld), 'icloud:雾港');
+
+		// 1. Run session under UUID-OLD: open local book, save session, edit chapter (recording word count + snapshot).
+		const bookOld = `${envOld.localBooksPath}/海风手记`;
+		const ch1 = '正文/第1章.md';
+		const sharedAppData: Record<string, string> = {};
+		const bridgeOld = createMemoryIosBridge({
+			environment: envOld,
+			files: {
+				[`${bookOld}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '海风手记', language: 'zh' }),
+				[`${bookOld}/${ch1}`]: '# 第1章\n\n初稿。\n',
+			},
+			appData: {
+				'settings.json': JSON.stringify({ 'snapshots.intervalMinutes': 1 }),
+			},
+		});
+		const runtimeOld = await createMobileRuntime(bridgeOld);
+		try {
+			const { api } = runtimeOld;
+			await api.tabs.openBook(bookOld);
+			await api.window.saveSession({ tabs: [{ path: ch1, anchor: 3, head: 3 }], active: ch1 });
+			const loaded = await api.book.read(ch1);
+			await api.book.save(ch1, '# 第1章\n\n初稿加上十个新增汉字。\n', loaded.text);
+			// Capture a closing snapshot + persist windows.json.
+			await api.tabs.close();
+			await api.tabs.openBook(bookOld);
+		} finally {
+			await runtimeOld.dispose();
+		}
+
+		// Copy persisted appData into a brand-new bridge simulating an iOS app update with UUID-NEW!
+		const windowsRaw = bridgeOld.getAppData('windows.json')!;
+		assert.ok(windowsRaw.includes('local:海风手记'), `expected portable ref in windows.json, got ${windowsRaw}`);
+		sharedAppData['windows.json'] = windowsRaw;
+		for (const dir of ['', 'word-counts', 'assistant']) {
+			for (const name of await bridgeOld.appDataList(dir)) {
+				const rel = dir ? `${dir}/${name}` : name;
+				const content = bridgeOld.getAppData(rel);
+				if (content !== undefined) {
+					sharedAppData[rel] = content;
+				}
+			}
+		}
+
+		const bookNew = `${envNew.localBooksPath}/海风手记`;
+		const externalParent = '/External/Shelf';
+		const externalChild = `${externalParent}/外置书`;
+		const bridgeNew = createMemoryIosBridge({
+			environment: envNew,
+			files: {
+				[`${bookNew}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '海风手记', language: 'zh' }),
+				[`${bookNew}/${ch1}`]: '# 第1章\n\n初稿加上十个新增汉字。\n',
+				[`${externalChild}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '外置书', language: 'zh' }),
+				[`${externalChild}/正文/第1章.md`]: '# 第1章\n\n外置原文。\n',
+			},
+			appData: sharedAppData,
+		});
+		const runtimeNew = await createMobileRuntime(bridgeNew);
+		try {
+			const { api } = runtimeNew;
+			// Previously open local book reopened automatically under UUID-NEW with preserved session & word counts!
+			const boot = await api.window.bootstrap();
+			assert.equal(boot.book?.root, bookNew);
+			assert.deepEqual(boot.session.active, ch1);
+			assert.ok(boot.words.todayWords > 0);
+			assert.ok(boot.recent.some((r) => r.root === bookNew));
+
+			// External bookmark parent folder `bookFilesChanged` refreshes open child book tab with relative path mapping!
+			await api.tabs.openBook(externalChild);
+			await api.book.read('正文/第1章.md');
+			const externalUpdates: string[] = [];
+			api.book.onFileChanged((f) => externalUpdates.push(`${f.path}:${f.text}`));
+			bridgeNew.setFile(`${externalChild}/正文/第1章.md`, '# 第1章\n\n外置同步更新。\n');
+			bridgeNew.emitEvent({
+				type: 'bookFilesChanged',
+				root: externalParent,
+				paths: ['外置书/正文/第1章.md', '另一本书/正文/第1章.md'],
+			});
+			await new Promise((r) => setTimeout(r, 40));
+			assert.ok(externalUpdates.some((u) => u.includes('正文/第1章.md') && u.includes('外置同步更新')));
+		} finally {
+			await runtimeNew.dispose();
 		}
 	});
 });

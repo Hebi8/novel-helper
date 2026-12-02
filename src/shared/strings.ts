@@ -46,6 +46,7 @@ export const zh = {
 	saveOnDevice: '存在本机',
 	chooseExistingFolder: '选择已有文件夹…',
 	createBookAction: '创建',
+	bookAlreadyExists: '已存在同名书籍',
 	ghostAccept: '收下',
 	ghostAcceptSentence: '收下一句',
 	ghostDismiss: '放弃',
