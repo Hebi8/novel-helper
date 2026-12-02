@@ -56,16 +56,22 @@ type WorkspaceModal =
 export function App() {
 	const [initial, setInitial] = useState<Bootstrap>();
 	const [book, setBook] = useState<Book>();
-	const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1440));
-	const isNarrow = viewportWidth < 960;
-	const isCompact = viewportWidth < 760;
+	const [viewportWidth, setViewportWidth] = useState(() =>
+		typeof window === 'undefined' || window.innerWidth === 0 ? 1440 : window.innerWidth,
+	);
+	const isNarrow = viewportWidth > 0 && viewportWidth < 960;
+	const isCompact = viewportWidth > 0 && viewportWidth < 760;
 	const prevNarrowRef = useRef(isNarrow);
 	const [left, setLeft] = useState(0);
 	const [right, setRight] = useState(0);
-	const [leftOpen, setLeftOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 960 : true));
-	const [rightOpen, setRightOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 960 : true));
+	const [leftOpen, setLeftOpen] = useState(() => !isNarrow);
+	const [rightOpen, setRightOpen] = useState(() => !isNarrow);
 	useEffect(() => {
-		const onResize = () => setViewportWidth(window.innerWidth);
+		const onResize = () => {
+			if (window.innerWidth > 0) {
+				setViewportWidth(window.innerWidth);
+			}
+		};
 		window.addEventListener('resize', onResize);
 		return () => window.removeEventListener('resize', onResize);
 	}, []);
