@@ -37,9 +37,25 @@ export function loreExtension(entries: readonly LoreEntry[], open: (path: string
 					return ids.length ? { ...value, ids } : null;
 				}
 			}
-			return transaction.docChanged || transaction.selection ? null : value;
+			if (transaction.docChanged) {
+				return null;
+			}
+			if (transaction.selection) {
+				// On touch/iOS, the browser places the caret inside the tapped `.lore-name`
+				// after pointerup; keep the touch card open while the collapsed caret sits
+				// on that same lore match, and dismiss it when tapping elsewhere or selecting text.
+				if (value?.source === 'touch') {
+					const main = transaction.selection.main;
+					if (main.empty && main.head >= value.from && main.head <= value.to) {
+						return value;
+					}
+				}
+				return null;
+			}
+			return value;
 		},
 	});
+	let touchTap: { pointerId: number; x: number; y: number } | undefined;
 	const close = (view: EditorView, focus = false) => {
 		view.dispatch({ effects: setCard.of(null) });
 		if (focus) {
@@ -261,7 +277,27 @@ export function loreExtension(entries: readonly LoreEntry[], open: (path: string
 				event.preventDefault();
 				return openAt(view, event.altKey, view.posAtDOM(element));
 			},
+			pointerdown: (event, view) => {
+				if (event.metaKey || event.button > 0) {
+					touchTap = undefined;
+					return false;
+				}
+				const isTouchOrIos = event.pointerType === 'touch' || (typeof window !== 'undefined' && window.novelPlatform === 'ios');
+				if (!isTouchOrIos) {
+					touchTap = undefined;
+					return false;
+				}
+				const element = (event.target as Element | null)?.closest('.lore-name');
+				if (element && view.contentDOM.contains(element)) {
+					touchTap = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+				} else {
+					touchTap = undefined;
+				}
+				return false;
+			},
 			pointerup: (event, view) => {
+				const started = touchTap;
+				touchTap = undefined;
 				if (event.metaKey || event.button > 0) {
 					return false;
 				}
@@ -269,16 +305,19 @@ export function loreExtension(entries: readonly LoreEntry[], open: (path: string
 				if (!isTouchOrIos) {
 					return false;
 				}
+				if (started) {
+					if (started.pointerId !== event.pointerId || Math.hypot(event.clientX - started.x, event.clientY - started.y) >= 10) {
+						return false;
+					}
+				} else if (!view.state.selection.main.empty) {
+					return false;
+				}
 				const element = (event.target as Element | null)?.closest('.lore-name');
 				if (!element || !view.contentDOM.contains(element)) {
 					return false;
 				}
-				queueMicrotask(() => {
-					if (!view.state.selection.main.empty || !view.contentDOM.contains(element)) {
-						return;
-					}
-					show(view, view.posAtDOM(element), 'touch');
-				});
+				const pos = view.posAtDOM(element);
+				show(view, pos, 'touch');
 				return false;
 			},
 		}),

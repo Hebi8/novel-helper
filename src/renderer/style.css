@@ -9,6 +9,7 @@
 	--faint: #a39f96;
 	--ghost: #b3aea4;
 	--accent: #b4532a;
+	--accent-ink: #fff;
 	--bubble: #ebe8e1;
 	--hover: #eceae4;
 	--tabbar-bg: #e5e2da;
@@ -28,6 +29,7 @@
 		--faint: #6f6c66;
 		--ghost: #77736d;
 		--accent: #e08a5f;
+		--accent-ink: #1b1b1b;
 		--bubble: #2c2b2a;
 		--hover: #2a2a29;
 		--tabbar-bg: #161616;
@@ -45,6 +47,7 @@
 	--faint: #6f6c66;
 	--ghost: #77736d;
 	--accent: #e08a5f;
+	--accent-ink: #1b1b1b;
 	--bubble: #2c2b2a;
 	--hover: #2a2a29;
 	--tabbar-bg: #161616;
@@ -390,8 +393,8 @@ select:focus-visible {
 }
 .welcome h2 {
 	font-size: 12px;
-	font-weight: 400;
-	color: var(--faint);
+	font-weight: 500;
+	color: var(--soft);
 }
 .welcome section {
 	min-width: 260px;
@@ -1526,7 +1529,7 @@ select:focus-visible {
 }
 .lore-dialog-btn.primary {
 	background: var(--accent);
-	color: #fff;
+	color: var(--accent-ink);
 	border-color: var(--accent);
 }
 .lore-dialog-btn.primary:hover:not(:disabled) {
@@ -1741,6 +1744,9 @@ select:focus-visible {
 .tree-row small {
 	display: flex;
 	gap: 5px;
+}
+.companion-label-compact {
+	display: none;
 }
 .popover-backdrop,
 .menu-backdrop {
@@ -2406,9 +2412,9 @@ select:focus-visible {
 	padding: 5px 14px;
 	border-radius: 6px;
 	background: var(--accent);
-	color: #fff;
+	color: var(--accent-ink);
 	font-size: 13px;
-	font-weight: 500;
+	font-weight: 600;
 	flex-shrink: 0;
 }
 .settings-done-btn:hover {
@@ -2428,11 +2434,17 @@ select:focus-visible {
 .new-book-actions button.primary {
 	background: var(--accent);
 	border-color: var(--accent);
-	color: #fff;
+	color: var(--accent-ink);
+	font-weight: 600;
 }
 .new-book-actions button.primary:hover:not(:disabled) {
 	background: var(--accent);
 	filter: brightness(0.95);
+}
+.new-book-actions button:disabled,
+.new-book-actions button.primary:disabled {
+	opacity: 0.4;
+	cursor: not-allowed;
 }
 .topbar button.topbar-continue {
 	padding: 4px 10px;
@@ -2474,7 +2486,8 @@ select:focus-visible {
 .ghost-touch-bar button.primary {
 	background: var(--accent);
 	border-color: var(--accent);
-	color: #fff;
+	color: var(--accent-ink);
+	font-weight: 600;
 }
 .ghost-touch-bar button.primary:hover {
 	background: var(--accent);
@@ -2488,6 +2501,19 @@ select:focus-visible {
 @media (hover: none), (pointer: coarse) {
 	.row-actions {
 		display: inline-flex;
+	}
+	.companion-label-full {
+		display: none;
+	}
+	.companion-label-compact {
+		display: inline;
+	}
+	.tree-row {
+		gap: 4px;
+		padding: 5px 6px;
+	}
+	.tree-row small.tree-companions {
+		gap: 3px;
 	}
 	.lore-group-add {
 		visibility: visible;
@@ -2505,8 +2531,9 @@ select:focus-visible {
 		justify-content: center;
 	}
 	.row-actions .row-act.row-dots {
-		min-width: 28px;
+		min-width: 24px;
 		min-height: 28px;
+		padding: 0 2px;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -2515,6 +2542,24 @@ select:focus-visible {
 		width: 28px;
 		height: 28px;
 	}
+}
+@media (min-width: 960px) {
+	:root[data-platform='ios'] .sidebar.left {
+		width: 268px;
+	}
+}
+:root[data-platform='ios'] .companion-label-full {
+	display: none;
+}
+:root[data-platform='ios'] .companion-label-compact {
+	display: inline;
+}
+:root[data-platform='ios'] .tree-row {
+	gap: 4px;
+	padding: 5px 6px;
+}
+:root[data-platform='ios'] .tree-row small.tree-companions {
+	gap: 3px;
 }
 :root[data-platform='ios'] .row-actions {
 	display: inline-flex;
@@ -2535,8 +2580,9 @@ select:focus-visible {
 	justify-content: center;
 }
 :root[data-platform='ios'] .row-actions .row-act.row-dots {
-	min-width: 28px;
+	min-width: 24px;
 	min-height: 28px;
+	padding: 0 2px;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -2585,17 +2631,36 @@ select:focus-visible {
 		max-width: 120px;
 	}
 	.statusbar {
-		gap: 12px;
+		gap: 8px;
 		padding: 0 10px;
-		overflow-x: auto;
+		font-size: 11px;
+		overflow: hidden;
 		white-space: nowrap;
-		scrollbar-width: none;
-	}
-	.statusbar::-webkit-scrollbar {
-		display: none;
 	}
 	.statusbar > * {
 		flex-shrink: 0;
+	}
+	.statusbar .status-usage-cost {
+		display: none;
+	}
+	.statusbar .status-daily-words,
+	.statusbar .status-usage,
+	.statusbar .status-buoy {
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.statusbar .status-buoy {
+		display: block;
+	}
+	.statusbar .grow {
+		flex: 1 1 0;
+		min-width: 0;
+	}
+	.statusbar .status-chapter-words {
+		flex-shrink: 0;
+		white-space: nowrap;
 	}
 	.cm-content {
 		padding: 24px 18px 140px !important;

@@ -78,12 +78,16 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(page.getByRole('region', { name: 'iCloud 里的书' })).toContainText('雾港');
 		await expect(page.getByRole('region', { name: '本机里的书' })).toContainText('海风手记');
 
-		// New book sheet opens from Welcome and supports iCloud/local selection.
+		// New book sheet opens from Welcome, disables Create when empty, shows Chinese error on duplicate name.
 		await page.getByRole('button', { name: '新建一本书' }).click();
 		const newBookDialog = page.getByRole('dialog', { name: '新建一本书' });
 		await expect(newBookDialog).toBeVisible();
 		await expect(newBookDialog.getByRole('radio', { name: '存在 iCloud' })).toBeVisible();
 		await expect(newBookDialog.getByRole('radio', { name: '存在本机' })).toBeVisible();
+		await expect(newBookDialog.getByRole('button', { name: '创建' })).toBeDisabled();
+		await newBookDialog.getByLabel('书文件夹名称').fill('雾港');
+		await newBookDialog.getByRole('button', { name: '创建' }).click();
+		await expect(newBookDialog.getByRole('alert')).toContainText('已存在同名书籍');
 		await newBookDialog.getByRole('button', { name: '取消' }).click();
 		await expect(newBookDialog).toBeHidden();
 
@@ -99,10 +103,12 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(page.getByRole('menuitem', { name: '在文件中显示' })).toBeVisible();
 		await page.keyboard.press('Escape');
 
-		// Open Chapter 2 (`第2章 灯塔`) and test touch LoreCard (`打开` + `并排打开`).
+		// Open Chapter 2 (`第2章 灯塔`) and verify VERY FIRST TAP on `.lore-name` opens `.lore-tooltip` even when cursor starts elsewhere.
 		await page.locator('.sidebar.left').getByRole('button', { name: '第2章 灯塔' }).click();
 		await expect(page.locator('.cm-content')).toContainText('林小满敲了三下');
 
+		// Place cursor on the heading line first so tapping `.lore-name` on line 3 triggers a real selection change on the first tap.
+		await page.locator('.cm-line', { hasText: '第2章 灯塔' }).first().click();
 		const loreWord = page.locator('.cm-content .lore-name', { hasText: '林小满' }).first();
 		await expect(loreWord).toBeVisible();
 		await loreWord.click();
@@ -110,6 +116,12 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(loreTooltip).toBeVisible();
 		await expect(loreTooltip.getByRole('button', { name: '打开', exact: true })).toBeVisible();
 		await expect(loreTooltip.getByRole('button', { name: '并排打开', exact: true })).toBeVisible();
+
+		// Tapping elsewhere in prose dismisses the touch LoreCard; tapping `.lore-name` once again re-opens it on first tap.
+		await page.locator('.cm-line', { hasText: '你怎么在这儿' }).first().click();
+		await expect(loreTooltip).toBeHidden();
+		await loreWord.click();
+		await expect(loreTooltip).toBeVisible();
 
 		// Open Lore entry beside chapter -> LoreForm renders cleanly.
 		await loreTooltip.getByRole('button', { name: '并排打开', exact: true }).click();
@@ -240,6 +252,11 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(page.locator('.sidebar.left')).toBeHidden();
 		await expect(page.locator('.cm-content')).toContainText('林小满敲了三下');
 		await expectNoHorizontalOverflow(page, 390);
+
+		// iPhone StatusBar word count must never clip past 390px viewport width.
+		const wordsBox = await page.locator('.statusbar .status-chapter-words').boundingBox();
+		expect(wordsBox).not.toBeNull();
+		expect(wordsBox!.x + wordsBox!.width).toBeLessThanOrEqual(390);
 
 		// Open Lore beside chapter -> split editor stacks vertically on iPhone (< 680px)!
 		await page.locator('.cm-content .lore-name', { hasText: '林小满' }).first().click();

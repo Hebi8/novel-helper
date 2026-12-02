@@ -68,7 +68,8 @@ function NewBookSheet({ close }: { close(): void }) {
 			}
 			close();
 		} catch (err) {
-			setError(errorMessage(err));
+			const code = (err as { code?: string } | undefined)?.code;
+			setError(code === 'EEXIST' ? zh.bookAlreadyExists : errorMessage(err));
 		} finally {
 			setPending(false);
 		}
@@ -90,7 +91,8 @@ function NewBookSheet({ close }: { close(): void }) {
 				close();
 			}
 		} catch (err) {
-			setError(errorMessage(err));
+			const code = (err as { code?: string } | undefined)?.code;
+			setError(code === 'EEXIST' ? zh.bookAlreadyExists : errorMessage(err));
 		} finally {
 			setPending(false);
 		}

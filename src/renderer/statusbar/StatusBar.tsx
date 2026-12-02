@@ -59,7 +59,7 @@ export function StatusBar({
 
 	return (
 		<footer className="statusbar">
-			<button onClick={toggle} title={status.missingKey ? zh.missingKey : status.problem}>
+			<button className="status-continuation" onClick={toggle} title={status.missingKey ? zh.missingKey : status.problem}>
 				<span className={`status-dot ${status.state}`} />
 				{zh.continuation} · {zh[status.state]}
 			</button>
@@ -67,11 +67,13 @@ export function StatusBar({
 				<span className="status-daily-words">{zh.todayWordsLabel(todayNet, workspace.settings['editor.dailyWordGoal'])}</span>
 			) : null}
 			<button
+				className="status-usage"
 				onClick={() => {
 					void workspace.report('usageReport');
 				}}
 			>
-				{zh.today} {status.today.requests} {zh.requests} {status.priced ? ` · ${dollars(status.today.cost)}` : ''}
+				{zh.today} {status.today.requests} {zh.requests}
+				{status.priced ? <span className="status-usage-cost">{` · ${dollars(status.today.cost)}`}</span> : null}
 			</button>
 			{workspace.chapter ? (
 				<button className="status-buoy" onClick={workspace.showOutline}>

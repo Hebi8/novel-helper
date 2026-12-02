@@ -199,25 +199,35 @@ export function ChaptersPanel({ tree, bookName, renameBookRequest, selected, ope
 							<button type="button" className="tree-name">
 								{isBook ? bookName : item.name}
 							</button>
-							<small onDoubleClick={(event) => event.stopPropagation()}>
+							<small className="tree-companions" onDoubleClick={(event) => event.stopPropagation()}>
 								<button
 									type="button"
+									aria-label={`${zh.outline} ${item.outline ? '✓' : '✗'}`}
 									onClick={(event) => {
 										event.stopPropagation();
 										void companion(item, 'outline');
 									}}
 								>
-									{zh.outline} {item.outline ? '✓' : '✗'}
+									<span className="companion-label-full">{zh.outline} </span>
+									<span className="companion-label-compact" aria-hidden="true">
+										{zh.outlineMark}
+									</span>
+									{item.outline ? '✓' : '✗'}
 								</button>
 								{item.kind === 'chapter' ? (
 									<button
 										type="button"
+										aria-label={`${zh.summary} ${item.summary ? '✓' : '✗'}`}
 										onClick={(event) => {
 											event.stopPropagation();
 											void companion(item, 'summary');
 										}}
 									>
-										{zh.summary} {item.summary ? '✓' : '✗'}
+										<span className="companion-label-full">{zh.summary} </span>
+										<span className="companion-label-compact" aria-hidden="true">
+											{zh.summaryMark}
+										</span>
+										{item.summary ? '✓' : '✗'}
 									</button>
 								) : null}
 							</small>
