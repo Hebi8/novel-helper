@@ -8,7 +8,7 @@ This document specifies the contract between the portable web application bundle
 
 - **Build command**: `npm run build:ios-web`
 - **Output directory**: `dist/ios-web/` (relative asset paths via `base: './'`, entry `dist/ios-web/index.html`)
-- **Loading in Swift**: Load `index.html` from the app bundle (either via `loadFileURL(_:allowingReadAccessTo:)` pointing to the bundled `ios-web` folder or a custom `WKURLSchemeHandler`).
+- **Loading in Swift**: Serve `dist/ios-web/` from the app bundle via a custom `WKURLSchemeHandler` (recommended, e.g., `hebi8l://app/index.html` returning appropriate `Content-Type` headers for `.html`, `.js`, `.css`) so `<script type="module">` loads without `file://` origin restrictions in `WKWebView`.
 - **Script message handler**: Register a `WKScriptMessageHandlerWithReply` on `WKUserContentController` under the exact name **`hebi8l`**:
   ```swift
   userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "hebi8l")

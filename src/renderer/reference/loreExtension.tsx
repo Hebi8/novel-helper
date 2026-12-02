@@ -10,7 +10,7 @@ interface Card {
 	from: number;
 	to: number;
 	ids: string[];
-	source: 'hover' | 'keyboard';
+	source: 'hover' | 'keyboard' | 'touch';
 }
 export function loreExtension(entries: readonly LoreEntry[], open: (path: string, options?: OpenOptions) => Promise<void>) {
 	const catalog = StateField.define<VisibleLore>({
@@ -115,7 +115,8 @@ export function loreExtension(entries: readonly LoreEntry[], open: (path: string
 				if (
 					update.docChanged ||
 					update.startState.field(catalog) !== update.state.field(catalog) ||
-					update.state.field(card)?.source === 'keyboard'
+					update.state.field(card)?.source === 'keyboard' ||
+					update.state.field(card)?.source === 'touch'
 				) {
 					this.stop();
 				}
@@ -125,7 +126,8 @@ export function loreExtension(entries: readonly LoreEntry[], open: (path: string
 				this.element = undefined;
 			}
 			move = (event: MouseEvent) => {
-				if (this.view.state.field(card)?.source === 'keyboard') {
+				const source = this.view.state.field(card)?.source;
+				if (source === 'keyboard' || source === 'touch') {
 					return;
 				}
 				const target = event.target as Element;
@@ -190,6 +192,7 @@ export function loreExtension(entries: readonly LoreEntry[], open: (path: string
 					const dom = document.createElement('div');
 					dom.className = 'lore-tooltip';
 					const root = createRoot(dom);
+					const showBeside = current.source === 'touch' || (typeof window !== 'undefined' && window.novelPlatform === 'ios');
 					root.render(
 						<>
 							{current.ids.map((id) => (
@@ -200,6 +203,14 @@ export function loreExtension(entries: readonly LoreEntry[], open: (path: string
 										close(view, true);
 										void open(id);
 									}}
+									openBeside={
+										showBeside
+											? () => {
+													close(view, true);
+													void open(id, { beside: true });
+												}
+											: undefined
+									}
 								/>
 							))}
 						</>,
@@ -249,6 +260,26 @@ export function loreExtension(entries: readonly LoreEntry[], open: (path: string
 				}
 				event.preventDefault();
 				return openAt(view, event.altKey, view.posAtDOM(element));
+			},
+			pointerup: (event, view) => {
+				if (event.metaKey || event.button > 0) {
+					return false;
+				}
+				const isTouchOrIos = event.pointerType === 'touch' || (typeof window !== 'undefined' && window.novelPlatform === 'ios');
+				if (!isTouchOrIos) {
+					return false;
+				}
+				const element = (event.target as Element | null)?.closest('.lore-name');
+				if (!element || !view.contentDOM.contains(element)) {
+					return false;
+				}
+				queueMicrotask(() => {
+					if (!view.state.selection.main.empty || !view.contentDOM.contains(element)) {
+						return;
+					}
+					show(view, view.posAtDOM(element), 'touch');
+				});
+				return false;
 			},
 		}),
 	];

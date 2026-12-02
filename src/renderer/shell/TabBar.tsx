@@ -18,9 +18,21 @@ export function TabBar() {
 		void window.novel.tabs.closeMenu();
 	};
 
+	const isIos = window.novelPlatform === 'ios';
+
 	const pickBook = (root?: string) => {
 		setMenu(undefined);
 		void window.novel.tabs.openBook(root);
+	};
+
+	const openNewBook = () => {
+		setMenu(undefined);
+		if (isIos && window.novelMobile) {
+			void window.novel.tabs.closeMenu();
+			window.novelMobile.openNewBookSheet();
+			return;
+		}
+		void window.novel.tabs.openBook();
 	};
 
 	useEffect(() => {
@@ -53,7 +65,7 @@ export function TabBar() {
 				});
 				return;
 			}
-			if (lockedRef.current) {
+			if (lockedRef.current || isIos) {
 				return;
 			}
 			handleBookTabShortcut(event);
@@ -137,8 +149,9 @@ export function TabBar() {
 						}
 						const rect = event.currentTarget.getBoundingClientRect();
 						const x = Math.max(8, Math.min(rect.left, window.innerWidth - MENU_WIDTH - 8));
+						const y = isIos ? Math.round(rect.bottom + 4) : 40;
 						void window.novel.tabs.openMenu().then((data) => {
-							setMenu({ x, y: 40, data });
+							setMenu({ x, y, data });
 						});
 					}}
 				>
@@ -157,11 +170,13 @@ export function TabBar() {
 					>
 						<button type="button" role="menuitem" onClick={() => pickBook()}>
 							<span>{zh.openFolderMenu}</span>
-							<span className="menu-shortcut" aria-hidden="true">
-								⌘O
-							</span>
+							{!isIos ? (
+								<span className="menu-shortcut" aria-hidden="true">
+									⌘O
+								</span>
+							) : null}
 						</button>
-						<button type="button" role="menuitem" onClick={() => pickBook()}>
+						<button type="button" role="menuitem" onClick={openNewBook}>
 							<span>{zh.newBookMenu}</span>
 						</button>
 						{menu.data.icloudBooks.length ? (

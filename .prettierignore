@@ -6,6 +6,8 @@
 !src/preload/**
 !src/shared/
 !src/shared/**
+!src/mobile/
+!src/mobile/**
 !src/renderer/
 !src/renderer/**
 !src/test/
@@ -22,6 +24,7 @@
 !tsconfig.test.json
 !eslint.config.mjs
 !electron.vite.config.ts
+!vite.ios.config.ts
 !playwright.config.ts
 !.prettierrc.json
 

@@ -174,6 +174,7 @@ export function Editor({
 	const lore = !model.readOnly && workspace.reference.entries.some((entry) => entry.id === model.path);
 	const [sourceMode, setSourceMode] = useState(false);
 	const [syncVersion, setSyncVersion] = useState(0);
+	const [ghostText, setGhostText] = useState('');
 	const formData = lore ? inspectLoreForm(model.text) : undefined;
 	const formActive = lore && !sourceMode && formData !== undefined;
 	const baseTypes = lore
@@ -199,10 +200,18 @@ export function Editor({
 	const callbacks = useRef({ ready, cursor });
 	callbacks.current = { ready, cursor };
 	useEffect(() => {
-		const ghost = new GhostController(model.path, chapter, window.novel, settings.debounceMs, nextRequestId, {
-			start: () => model.compositionStart(),
-			end: (text) => model.compositionEnd(text),
-		});
+		const ghost = new GhostController(
+			model.path,
+			chapter,
+			window.novel,
+			settings.debounceMs,
+			nextRequestId,
+			{
+				start: () => model.compositionStart(),
+				end: (text) => model.compositionEnd(text),
+			},
+			setGhostText,
+		);
 		const isEditorFocused = (target: EditorView) => target.root.activeElement === target.contentDOM;
 		const emitCursor = (target: EditorView, isFocused = isEditorFocused(target), counts = wordCountsAt(target.state)) => {
 			const sel = target.state.selection.main;
@@ -337,6 +346,7 @@ export function Editor({
 		return () => {
 			callbacks.current.ready(undefined);
 			ghost.dispose();
+			setGhostText('');
 			view.destroy();
 		};
 	}, [model]);
@@ -442,6 +452,12 @@ export function Editor({
 	]
 		.filter(Boolean)
 		.join(' ');
+	const showTouchGhostBar = Boolean(
+		active &&
+		ghostText &&
+		typeof window !== 'undefined' &&
+		(window.novelPlatform === 'ios' || window.matchMedia?.('(pointer: coarse)').matches),
+	);
 	return (
 		<div
 			className={`editor-pane pane-${side}${lore ? ' is-lore' : ''}${chapter ? ' is-chapter-pane' : ''}`}
@@ -510,6 +526,35 @@ export function Editor({
 				</div>
 			) : null}
 			<div className={editorClasses} ref={parent} />
+			{showTouchGhostBar ? (
+				<div className="ghost-touch-bar" role="toolbar" aria-label={zh.continuation}>
+					<button
+						type="button"
+						className="primary"
+						onPointerDown={(event) => event.preventDefault()}
+						onMouseDown={(event) => event.preventDefault()}
+						onClick={() => handle.current?.ghost.send({ type: 'tab' })}
+					>
+						{zh.ghostAccept}
+					</button>
+					<button
+						type="button"
+						onPointerDown={(event) => event.preventDefault()}
+						onMouseDown={(event) => event.preventDefault()}
+						onClick={() => handle.current?.ghost.send({ type: 'sentence' })}
+					>
+						{zh.ghostAcceptSentence}
+					</button>
+					<button
+						type="button"
+						onPointerDown={(event) => event.preventDefault()}
+						onMouseDown={(event) => event.preventDefault()}
+						onClick={() => handle.current?.ghost.send({ type: 'escape' })}
+					>
+						{zh.ghostDismiss}
+					</button>
+				</div>
+			) : null}
 		</div>
 	);
 }

@@ -7,6 +7,7 @@ export function TopBar({
 	canSaveToICloud = false,
 	savingToICloud = false,
 	saveToICloud,
+	manualContinue,
 	openSnapshots,
 	left,
 	right,
@@ -15,11 +16,15 @@ export function TopBar({
 	canSaveToICloud?: boolean;
 	savingToICloud?: boolean;
 	saveToICloud?(): void;
+	manualContinue?(): void;
 	openSnapshots(): void;
 	left(): void;
 	right(): void;
 }) {
 	const [menu, setMenu] = useState<{ x: number; y: number }>();
+	const showManualContinue = Boolean(
+		manualContinue && typeof window !== 'undefined' && (window.novelPlatform === 'ios' || window.matchMedia?.('(pointer: coarse)').matches),
+	);
 	return (
 		<header className="topbar">
 			<button aria-label={zh.left} onClick={left}>
@@ -56,6 +61,19 @@ export function TopBar({
 				/>
 			) : null}
 			<span className="grow" />
+			{showManualContinue ? (
+				<button
+					type="button"
+					className="topbar-continue"
+					aria-label={zh.manualContinue}
+					disabled={!name}
+					onPointerDown={(event) => event.preventDefault()}
+					onMouseDown={(event) => event.preventDefault()}
+					onClick={manualContinue}
+				>
+					{zh.manualContinue}
+				</button>
+			) : null}
 			<button aria-label={zh.assistantSnapshots} disabled={!name} onClick={openSnapshots}>
 				<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
 					<path d="M4 5.5h12v11H4zM6 3h8M2 9V7a7.5 7.5 0 1 1 0 6M2 9h4" />

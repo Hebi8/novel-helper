@@ -235,11 +235,7 @@ async function scanBridgeFiles(bridge: IosNativeBridge, root: string, relative: 
 	return out;
 }
 
-export async function findMobileStories(
-	bridge: IosNativeBridge,
-	root: string,
-	icloudContainerPath: string,
-): Promise<string[]> {
+export async function findMobileStories(bridge: IosNativeBridge, root: string, icloudContainerPath: string): Promise<string[]> {
 	const normRoot = normalizePosixPath(root);
 	const markers: string[] = [];
 	async function visit(relative: string, depth: number): Promise<void> {
@@ -280,11 +276,7 @@ export async function findMobileStories(
 		.map((rel) => (rel ? joinPath(normRoot, rel) : normRoot));
 }
 
-export async function readMobileBookTitle(
-	bridge: IosNativeBridge,
-	root: string,
-	icloudContainerPath: string,
-): Promise<string> {
+export async function readMobileBookTitle(bridge: IosNativeBridge, root: string, icloudContainerPath: string): Promise<string> {
 	const norm = normalizePosixPath(root);
 	const fallback = basenamePath(norm);
 	try {
@@ -300,7 +292,9 @@ export async function mobileBookEntries(
 	roots: readonly string[],
 	icloudContainerPath: string,
 ): Promise<ListedBook[]> {
-	return Promise.all(roots.map(async (root) => ({ root: normalizePosixPath(root), name: await readMobileBookTitle(bridge, root, icloudContainerPath) })));
+	return Promise.all(
+		roots.map(async (root) => ({ root: normalizePosixPath(root), name: await readMobileBookTitle(bridge, root, icloudContainerPath) })),
+	);
 }
 
 export class MobileBookIndex {
@@ -530,7 +524,10 @@ export class MobileBookIndex {
 				if (!matchesGlob(relPath, pattern)) {
 					continue;
 				}
-				if ((kind === 'lore' || kind === 'outline') && (!this.referenceContents.has(relPath) || this.referenceContents.get(relPath) !== text)) {
+				if (
+					(kind === 'lore' || kind === 'outline') &&
+					(!this.referenceContents.has(relPath) || this.referenceContents.get(relPath) !== text)
+				) {
 					this.referenceContents.set(relPath, text);
 					this.referenceVersion++;
 				}
@@ -932,7 +929,9 @@ export function findNode(tree: BookNode, nodePath: string): BookNode | undefined
 }
 
 function parentOf(tree: BookNode, nodePath: string): BookNode | undefined {
-	return tree.children.some((child) => child.path === nodePath) ? tree : tree.children.map((child) => parentOf(child, nodePath)).find(Boolean);
+	return tree.children.some((child) => child.path === nodePath)
+		? tree
+		: tree.children.map((child) => parentOf(child, nodePath)).find(Boolean);
 }
 
 function lastLevel(node: BookNode): BookNode {
@@ -1261,7 +1260,10 @@ async function resolveTrashFrom(index: MobileBookIndex, target: TrashTarget): Pr
 	const targets = buoyExists ? [...libTargets, buoyTarget] : [...libTargets];
 	const scope = (await Promise.all(targets.map((item) => listBridgeTree(index.bridge, index.root, item)))).flat();
 	const { levels, chapters } = descendants(node);
-	const words = (await Promise.all(chapters.map((ch) => countBridgeWords(index.bridge, index.root, ch.path)))).reduce((sum, n) => sum + n, 0);
+	const words = (await Promise.all(chapters.map((ch) => countBridgeWords(index.bridge, index.root, ch.path)))).reduce(
+		(sum, n) => sum + n,
+		0,
+	);
 	return {
 		kind: node.kind,
 		name: node.name,
@@ -1630,11 +1632,7 @@ async function scanBridgeSourceTree(bridge: IosNativeBridge, root: string): Prom
 	return { dirs: dirs.sort(comparePaths), files: files.sort((a, b) => comparePaths(a.path, b.path)) };
 }
 
-export async function mobileCopyBookToICloud(
-	bridge: IosNativeBridge,
-	sourceRoot: string,
-	icloudContainerPath: string,
-): Promise<string> {
+export async function mobileCopyBookToICloud(bridge: IosNativeBridge, sourceRoot: string, icloudContainerPath: string): Promise<string> {
 	const normSource = normalizePosixPath(sourceRoot);
 	if (isMobileBookInICloud(normSource, icloudContainerPath)) {
 		throw new Error(zh.saveToICloudAlready);
@@ -1677,7 +1675,9 @@ export async function mobileCopyBookToICloud(
 		const sameDirs = planned.dirs.length === after.dirs.length && planned.dirs.every((d, i) => d === after.dirs[i]);
 		const sameFiles =
 			planned.files.length === after.files.length &&
-			planned.files.every((f, i) => f.path === after.files[i].path && f.size === after.files[i].size && f.mtimeMs === after.files[i].mtimeMs);
+			planned.files.every(
+				(f, i) => f.path === after.files[i].path && f.size === after.files[i].size && f.mtimeMs === after.files[i].mtimeMs,
+			);
 		if (!sameDirs || !sameFiles) {
 			throw new Error(zh.saveToICloudChanged);
 		}

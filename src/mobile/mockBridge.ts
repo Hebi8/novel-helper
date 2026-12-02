@@ -74,7 +74,9 @@ export function createMemoryIosBridge(options: MemoryBridgeOptions = {}): Memory
 	const nodes = new Map<string, FsNode>();
 	const appData = new Map<string, string>(Object.entries(options.appData ?? {}));
 	const secrets = new Map<ProviderId, string>(
-		Object.entries(options.secrets ?? {}).filter((entry): entry is [ProviderId, string] => typeof entry[1] === 'string' && entry[1].length > 0),
+		Object.entries(options.secrets ?? {}).filter(
+			(entry): entry is [ProviderId, string] => typeof entry[1] === 'string' && entry[1].length > 0,
+		),
 	);
 	const externalBookmarks = new Set<string>();
 	const listeners = new Set<(event: IosNativeEvent) => void>();
@@ -540,7 +542,8 @@ export function createDemoIosBridge(): MemoryIosBridge {
 		[`${icloudBook}/正文/第一卷 雾港/第一幕 来信/第2章 灯塔.md`]:
 			'# 第2章 灯塔\n\n周伯的旧屋在镇子东头，门前的石阶长满了青苔。林小满敲了三下，没人应。\n\n身后有人说话。林小满回头，是陆青，拎着一只空鱼篓，裤脚还在滴水。\n\n「你怎么在这儿？」',
 		[`${icloudBook}/大纲/全书.md`]: '# 全书\n\n海雾笼罩的小镇里，林小满寻找失踪的守塔人周伯。\n',
-		[`${icloudBook}/大纲/第一卷 雾港.md`]: '# 第一卷 雾港\n\n## 来信\n\n林小满收到神秘来信，重返雾港。\n\n→ 灯塔\n\n## 灯塔\n\n在灯塔旧屋遇见陆青，发现旧日志。\n',
+		[`${icloudBook}/大纲/第一卷 雾港.md`]:
+			'# 第一卷 雾港\n\n## 来信\n\n林小满收到神秘来信，重返雾港。\n\n→ 灯塔\n\n## 灯塔\n\n在灯塔旧屋遇见陆青，发现旧日志。\n',
 		[`${icloudBook}/摘要/第一卷 雾港/第一幕 来信/第1章 来信.md`]: '林小满收到没有邮戳的信，决定回到雾港调查周伯的下落。\n',
 		[`${icloudBook}/设定/林小满.md`]:
 			'---\ntype: 人物\naliases:\n  - 小满\nsummary: 返乡寻人的年轻记者，观察敏锐。\n---\n\n林小满二十六岁，习惯随身带一本牛皮纸笔记本。\n',

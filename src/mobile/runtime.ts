@@ -456,11 +456,7 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 		}
 	};
 
-	const openRootInMode = async (
-		rawRoot: string | undefined,
-		selected = false,
-		openInNewTab = false,
-	): Promise<OpenResult> => {
+	const openRootInMode = async (rawRoot: string | undefined, selected = false, openInNewTab = false): Promise<OpenResult> => {
 		let target = rawRoot;
 		if (!target) {
 			const picked = await bridge.pickFolder();

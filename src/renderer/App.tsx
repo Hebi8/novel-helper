@@ -56,10 +56,31 @@ type WorkspaceModal =
 export function App() {
 	const [initial, setInitial] = useState<Bootstrap>();
 	const [book, setBook] = useState<Book>();
+	const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1440));
+	const isNarrow = viewportWidth < 960;
+	const isCompact = viewportWidth < 760;
+	const prevNarrowRef = useRef(isNarrow);
 	const [left, setLeft] = useState(0);
 	const [right, setRight] = useState(0);
-	const [leftOpen, setLeftOpen] = useState(true);
-	const [rightOpen, setRightOpen] = useState(true);
+	const [leftOpen, setLeftOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 960 : true));
+	const [rightOpen, setRightOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 960 : true));
+	useEffect(() => {
+		const onResize = () => setViewportWidth(window.innerWidth);
+		window.addEventListener('resize', onResize);
+		return () => window.removeEventListener('resize', onResize);
+	}, []);
+	useEffect(() => {
+		if (!prevNarrowRef.current && isNarrow) {
+			setLeftOpen(false);
+			setRightOpen(false);
+		}
+		prevNarrowRef.current = isNarrow;
+	}, [isNarrow]);
+	useEffect(() => {
+		if (isCompact && leftOpen && rightOpen) {
+			setRightOpen(false);
+		}
+	}, [isCompact, leftOpen, rightOpen]);
 	const [assistantMounted, setAssistantMounted] = useState(false);
 	const assistantMountedRef = useRef(false);
 	const [assistantFocusRequest, setAssistantFocusRequest] = useState(0);
@@ -126,12 +147,47 @@ export function App() {
 			setAssistantMounted(true);
 		}
 	};
+	const openLeftPanel = (section?: number) => {
+		if (section !== undefined) {
+			setLeft(section);
+		}
+		setLeftOpen(true);
+		if (isCompact) {
+			setRightOpen(false);
+		}
+	};
+	const openRightPanel = (section?: number) => {
+		if (section !== undefined) {
+			selectRight(section);
+		}
+		setRightOpen(true);
+		if (isCompact) {
+			setLeftOpen(false);
+		}
+	};
+	const toggleLeftPanel = () => {
+		setLeftOpen((open) => {
+			const next = !open;
+			if (next && isCompact) {
+				setRightOpen(false);
+			}
+			return next;
+		});
+	};
+	const toggleRightPanel = () => {
+		setRightOpen((open) => {
+			const next = !open;
+			if (next && isCompact) {
+				setLeftOpen(false);
+			}
+			return next;
+		});
+	};
 	const focusAssistant = () => {
 		if (!book || modalOpenRef.current) {
 			return;
 		}
-		selectRight(2);
-		setRightOpen(true);
+		openRightPanel(2);
 		setAssistantFocusRequest((count) => count + 1);
 	};
 	const stopAssistant = () => {
@@ -147,8 +203,7 @@ export function App() {
 		if (focus) {
 			void window.novel.window.focus(false).then(() => setFocus(false));
 		}
-		setLeft(0);
-		setLeftOpen(true);
+		openLeftPanel(0);
 		setRenameBookRequest((count) => count + 1);
 	};
 	const requestTrash = (target: TrashTarget) => {
@@ -237,6 +292,9 @@ export function App() {
 	const openConflict = (path: string) => {
 		if (!book || modalOpenRef.current) {
 			return;
+		}
+		if (isCompact) {
+			setLeftOpen(false);
 		}
 		const token = modalGate.begin();
 		if (token === undefined) {
@@ -442,17 +500,17 @@ export function App() {
 		stopAssistant,
 		openSnapshots,
 		quickOpen: openQuick,
-		toggleLeft: () => setLeftOpen((value) => !value),
-		toggleRight: () => setRightOpen((value) => !value),
-		left: (section) => {
-			setLeft(section);
-			setLeftOpen(true);
-		},
-		right: (section) => {
-			selectRight(section);
-			setRightOpen(true);
-		},
+		toggleLeft: toggleLeftPanel,
+		toggleRight: toggleRightPanel,
+		left: openLeftPanel,
+		right: openRightPanel,
 	});
+	const openDocument: typeof docs.open = async (path, options) => {
+		if (isCompact) {
+			setLeftOpen(false);
+		}
+		await docs.open(path, options);
+	};
 	const actionRef = useRef(actions);
 	actionRef.current = actions;
 	const bookRootRef = useRef<string | undefined>(undefined);
@@ -601,7 +659,7 @@ export function App() {
 				quickOpen: openQuick,
 				report: docs.openReport,
 				showOutline: actions['right:0'],
-				open: docs.open,
+				open: openDocument,
 				openConflict,
 				openSnapshots,
 				openDiff,
@@ -620,6 +678,7 @@ export function App() {
 					canSaveToICloud={canSaveToICloud}
 					savingToICloud={modal?.kind === 'icloudConfirm' || modal?.kind === 'trashConfirm' || savingICloud || trashing}
 					saveToICloud={requestSaveToICloud}
+					manualContinue={actions.manual}
 					openSnapshots={openSnapshots}
 					left={actions['left:toggle']}
 					right={actions['right:toggle']}
@@ -665,7 +724,17 @@ export function App() {
 								section={left}
 								select={setLeft}
 								open={(path) => {
-									void docs.open(path);
+									void openDocument(path);
+								}}
+							/>
+						) : null}
+						{isNarrow && !focus && book && (leftOpen || rightOpen) ? (
+							<div
+								className="drawer-backdrop"
+								aria-label={zh.closeDrawer}
+								onClick={() => {
+									setLeftOpen(false);
+									setRightOpen(false);
 								}}
 							/>
 						) : null}

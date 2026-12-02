@@ -2,13 +2,28 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { PROVIDERS, type ProviderId } from '../../llm/providers';
 import type { AppInfo, SettingKey, Settings } from '../../shared/api';
 import type { LineHeightLevel, ParagraphSpacingLevel, ThemeSetting } from '../../shared/defaults';
-import { jsonSettings, LINE_HEIGHT_VALUES, saveSettingText, settingGroups, type SettingsCategoryId } from '../../shared/settings';
+import { jsonSettings, LINE_HEIGHT_VALUES, saveSettingText, settingGroupsFor, type SettingsCategoryId } from '../../shared/settings';
 import { errorMessage } from '../../shared/errors';
 import { Popover } from '../scaffold/Popover';
 import { zh } from '../../shared/strings';
 import { applyTheme } from '../theme';
 import { handleBookTabShortcut } from '../shell/tabShortcuts';
 import { availableFontOptions } from './fonts';
+
+function providerModel(settings: Settings, provider: ProviderId): string {
+	switch (provider) {
+		case 'anthropic':
+			return settings['anthropic.model'];
+		case 'openai':
+			return settings['openai.model'];
+		case 'deepseek':
+			return settings['deepseek.model'];
+		case 'gemini':
+			return settings['gemini.model'];
+		case 'openaiCompatible':
+			return settings['openaiCompatible.model'];
+	}
+}
 
 interface SliderSpec {
 	min: number;
@@ -157,7 +172,8 @@ function StringField({
 	);
 }
 
-export function SettingsWindow() {
+export function SettingsWindow({ onClose }: { onClose?: () => void } = {}) {
+	const isIos = window.novelPlatform === 'ios';
 	const [settings, update] = useState<Settings>();
 	const [category, setCategory] = useState<SettingsCategoryId>('editor');
 	const [info, setInfo] = useState<AppInfo>();
@@ -170,6 +186,10 @@ export function SettingsWindow() {
 	const [customFontOpen, setCustomFontOpen] = useState(false);
 	const customFontRef = useRef<HTMLInputElement>(null);
 	const fontOptions = useMemo(() => availableFontOptions(), []);
+	const onCloseRef = useRef(onClose);
+	onCloseRef.current = onClose;
+	const hasSubDialogRef = useRef(false);
+	hasSubDialogRef.current = Boolean(editingJson || editingKey);
 
 	useEffect(() => {
 		void window.novel.settings.get().then(update);
@@ -177,10 +197,31 @@ export function SettingsWindow() {
 		const off = window.novel.settings.onChanged(update);
 		const commands = window.novel.window.onCommand((command) => {
 			if (command === 'closeTab') {
-				window.novel.window.close();
+				if (onCloseRef.current) {
+					onCloseRef.current();
+				} else {
+					window.novel.window.close();
+				}
 			}
 		});
 		const onKeyDown = (event: KeyboardEvent) => {
+			if (onCloseRef.current) {
+				if (event.isComposing) {
+					return;
+				}
+				if (event.key === 'Escape' && !hasSubDialogRef.current) {
+					event.preventDefault();
+					event.stopImmediatePropagation();
+					onCloseRef.current();
+					return;
+				}
+				if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'w') {
+					event.preventDefault();
+					event.stopImmediatePropagation();
+					onCloseRef.current();
+				}
+				return;
+			}
 			handleBookTabShortcut(event, { closeOnly: true });
 		};
 		window.addEventListener('keydown', onKeyDown, true);
@@ -395,14 +436,19 @@ export function SettingsWindow() {
 			]);
 		}
 
-		if (key === 'provider' || key === 'assistant.agent') {
+		if (key === 'provider' || key === 'assistant.agent' || key === 'assistant.apiProvider') {
 			const options =
 				key === 'provider'
 					? Object.keys(PROVIDERS).map((pid) => ({ value: pid, title: zh.providers[pid as ProviderId] }))
-					: [
-							{ value: 'claude', title: 'Claude Code' },
-							{ value: 'custom', title: zh.settingLabels['assistant.command'] },
-						];
+					: key === 'assistant.apiProvider'
+						? [
+								{ value: 'follow', title: zh.assistantFollowProvider },
+								...Object.keys(PROVIDERS).map((pid) => ({ value: pid, title: zh.providers[pid as ProviderId] })),
+							]
+						: [
+								{ value: 'claude', title: 'Claude Code' },
+								{ value: 'custom', title: zh.settingLabels['assistant.command'] },
+							];
 			return (
 				<div key={key} className="settings-item">
 					<label htmlFor={id} className="settings-label">
@@ -506,18 +552,32 @@ export function SettingsWindow() {
 			);
 		}
 
+		const placeholder =
+			key === 'assistant.apiModel'
+				? zh.assistantApiModelPlaceholder(
+						providerModel(settings, settings['assistant.apiProvider'] === 'follow' ? provider : settings['assistant.apiProvider']),
+					)
+				: undefined;
+
 		return (
 			<div key={key} className="settings-item">
 				<label htmlFor={id} className="settings-label">
 					<span>{title}</span>
 				</label>
-				<StringField id={id} labelText={title} initialValue={String(current)} commit={(next) => set(key, next as Settings[typeof key])} />
+				<StringField
+					id={id}
+					labelText={title}
+					initialValue={String(current)}
+					placeholder={placeholder}
+					commit={(next) => set(key, next as Settings[typeof key])}
+				/>
 			</div>
 		);
 	};
 
 	const activeCategoryMeta = CATEGORIES.find((c) => c.id === category)!;
-	const groupsForCategory = settingGroups.filter((group) => group.category === category);
+	const groupsForCategory = settingGroupsFor(isIos ? 'ios' : 'desktop').filter((group) => group.category === category);
+	const revealLabel = isIos ? zh.revealFiles : zh.reveal;
 
 	return (
 		<div className="settings-window">
@@ -559,7 +619,16 @@ export function SettingsWindow() {
 			</aside>
 			<main className="settings-pane" role="tabpanel" id={`settings-pane-${category}`} aria-labelledby={`settings-tab-${category}`}>
 				<div className="settings-pane-inner">
-					<h1 className="settings-pane-title">{activeCategoryMeta.title}</h1>
+					{onClose ? (
+						<div className="settings-pane-header">
+							<h1 className="settings-pane-title">{activeCategoryMeta.title}</h1>
+							<button type="button" className="settings-done-btn" onClick={onClose}>
+								{zh.done}
+							</button>
+						</div>
+					) : (
+						<h1 className="settings-pane-title">{activeCategoryMeta.title}</h1>
+					)}
 					{category === 'editor' || category === 'appearance' ? <WritingPreview settings={settings} /> : null}
 
 					{groupsForCategory.map((group) => (
@@ -655,14 +724,14 @@ export function SettingsWindow() {
 									<button
 										id="setting-icloud-reveal"
 										type="button"
-										aria-label={zh.reveal}
+										aria-label={revealLabel}
 										className="settings-action-btn"
 										disabled={!info?.icloudAvailable}
 										onClick={() => {
 											void window.novel.settings.revealICloud();
 										}}
 									>
-										{zh.reveal}
+										{revealLabel}
 									</button>
 								</div>
 							</div>

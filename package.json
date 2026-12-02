@@ -12,10 +12,11 @@
 	"scripts": {
 		"dev": "electron-vite dev",
 		"build": "electron-vite build",
+		"build:ios-web": "vite build --config vite.ios.config.ts",
 		"pretest": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\" && tsc -p tsconfig.test.json",
 		"test": "node scripts/test.cjs",
-		"e2e": "npm run build && playwright test",
-		"check": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json && eslint src e2e electron.vite.config.ts playwright.config.ts --max-warnings 0 && prettier --check .",
+		"e2e": "npm run build && npm run build:ios-web && playwright test",
+		"check": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json && eslint src e2e electron.vite.config.ts vite.ios.config.ts playwright.config.ts --max-warnings 0 && prettier --check .",
 		"format": "prettier --write .",
 		"pack": "npm run build && electron-builder --mac dir --arm64 --publish never"
 	},

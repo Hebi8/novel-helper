@@ -10,6 +10,7 @@ export function OutlinePanel() {
 	const workspace = useWorkspace();
 	const [menu, setMenu] = useState<{ path: string; x: number; y: number }>();
 	const [error, setError] = useState('');
+	const revealLabel = window.novelPlatform === 'ios' ? zh.revealFiles : zh.reveal;
 	const paths = [...workspace.reference.outlines].sort(comparePaths);
 	const conflicts = new Map<string, ConflictCopy[]>();
 	for (const conflict of workspace.book?.conflicts ?? []) {
@@ -102,7 +103,7 @@ export function OutlinePanel() {
 					close={() => setMenu(undefined)}
 					actions={[
 						{
-							label: zh.reveal,
+							label: revealLabel,
 							run: () => {
 								void window.novel.book.reveal(menu.path).catch((error) => setError(errorMessage(error)));
 							},

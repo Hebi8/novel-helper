@@ -90,6 +90,7 @@ export function ChaptersPanel({ tree, bookName, renameBookRequest, selected, ope
 	const reveal = (path: string) => {
 		void window.novel.book.reveal(path).catch((err) => setError(errorMessage(err)));
 	};
+	const revealLabel = window.novelPlatform === 'ios' ? zh.revealFiles : zh.reveal;
 
 	const actionsFor = (item: BookNode): TreeMenuAction[] => {
 		if (item.kind === 'book') {
@@ -97,7 +98,7 @@ export function ChaptersPanel({ tree, bookName, renameBookRequest, selected, ope
 				{ label: zh.renameBook, run: () => startBookRename() },
 				{ label: zh.newVolume, run: () => workspace.structure('level', '') },
 				{ label: zh.newChapter, run: () => workspace.structure('chapter', '') },
-				{ label: zh.reveal, run: () => reveal(item.path) },
+				{ label: revealLabel, run: () => reveal(item.path) },
 			];
 		}
 		if (item.kind === 'level') {
@@ -105,7 +106,7 @@ export function ChaptersPanel({ tree, bookName, renameBookRequest, selected, ope
 				{ label: zh.rename, run: () => workspace.structure('rename', item.path) },
 				{ label: zh.newChapter, run: () => workspace.structure('chapter', item.path) },
 				{ label: zh.newSublevel, run: () => workspace.structure('level', item.path) },
-				{ label: zh.reveal, run: () => reveal(item.path) },
+				{ label: revealLabel, run: () => reveal(item.path) },
 				{
 					label: zh.moveToTrash,
 					separatorBefore: true,
@@ -116,7 +117,7 @@ export function ChaptersPanel({ tree, bookName, renameBookRequest, selected, ope
 		}
 		return [
 			{ label: zh.rename, run: () => workspace.structure('rename', item.path) },
-			{ label: zh.reveal, run: () => reveal(item.path) },
+			{ label: revealLabel, run: () => reveal(item.path) },
 			{
 				label: zh.moveToTrash,
 				separatorBefore: true,
@@ -310,7 +311,7 @@ export function ChaptersPanel({ tree, bookName, renameBookRequest, selected, ope
 					close={() => setConflictMenu(undefined)}
 					actions={[
 						{
-							label: zh.reveal,
+							label: revealLabel,
 							run: () => reveal(conflictMenu.path),
 						},
 					]}

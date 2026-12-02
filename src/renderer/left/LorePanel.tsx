@@ -17,6 +17,7 @@ export function LorePanel() {
 	const [menu, setMenu] = useState<{ entry: LoreEntry; x: number; y: number }>();
 	const [error, setError] = useState('');
 	const [conflictMenu, setConflictMenu] = useState<{ path: string; x: number; y: number }>();
+	const revealLabel = window.novelPlatform === 'ios' ? zh.revealFiles : zh.reveal;
 	const conflicts = new Map<string, ConflictCopy[]>();
 	for (const conflict of workspace.book?.conflicts ?? []) {
 		const list = conflicts.get(conflict.original) ?? [];
@@ -156,7 +157,7 @@ export function LorePanel() {
 							run: () => workspace.openLoreEdit({ kind: 'type', entry: menu.entry }),
 						},
 						{
-							label: zh.reveal,
+							label: revealLabel,
 							run: () => {
 								void window.novel.book.reveal(menu.entry.id).catch((err) => setError(errorMessage(err)));
 							},
@@ -177,7 +178,7 @@ export function LorePanel() {
 					close={() => setConflictMenu(undefined)}
 					actions={[
 						{
-							label: zh.reveal,
+							label: revealLabel,
 							run: () => {
 								void window.novel.book.reveal(conflictMenu.path).catch((error) => setError(errorMessage(error)));
 							},

@@ -26,16 +26,7 @@ import { errorMessage } from '../shared/errors';
 import { assistantMessages as m, zh } from '../shared/strings';
 import type { Blocked } from '../storage/snapshotStore';
 import type { IosNativeBridge } from './bridgeTypes';
-import {
-	base64ToBytes,
-	bytesToBase64,
-	dirnamePath,
-	joinPath,
-	normalizePosixPath,
-	sha256Hex,
-	sha256Text,
-	validateBookPath,
-} from './utils';
+import { base64ToBytes, bytesToBase64, dirnamePath, joinPath, normalizePosixPath, sha256Hex, sha256Text, validateBookPath } from './utils';
 
 export function mobileBookId(root: string): string {
 	return sha256Text(normalizePosixPath(root)).slice(0, 16);
@@ -66,9 +57,7 @@ export class MobileSettingsStore {
 	}
 
 	private persist(): Promise<void> {
-		const payload = Object.keys(this.apiSelected).length
-			? { ...this.value, 'assistant.apiSelected': this.apiSelected }
-			: this.value;
+		const payload = Object.keys(this.apiSelected).length ? { ...this.value, 'assistant.apiSelected': this.apiSelected } : this.value;
 		const serialized = JSON.stringify(payload, null, 2);
 		const next = this.saving.then(() => this.bridge.appDataWriteAtomic('settings.json', serialized));
 		this.saving = next.catch(() => {});
@@ -772,14 +761,24 @@ export class MobileSnapshotStore {
 
 	private async prune(): Promise<void> {
 		const turns = await this.listTurns();
-		const dropTurns = new Set(expired(turns.map((r) => r.id), this.keep()));
+		const dropTurns = new Set(
+			expired(
+				turns.map((r) => r.id),
+				this.keep(),
+			),
+		);
 		for (const id of dropTurns) {
 			await this.bridge.appDataDelete(this.recordRel(id));
 		}
 		const keptTurns = turns.filter((r) => !dropTurns.has(r.id));
 
 		const timed = await this.listTimed();
-		const dropTimed = new Set(expired(timed.map((r) => r.id), this.timedKeep()));
+		const dropTimed = new Set(
+			expired(
+				timed.map((r) => r.id),
+				this.timedKeep(),
+			),
+		);
 		const keptTimed = timed.filter((r) => !dropTimed.has(r.id));
 		if (dropTimed.size) {
 			await this.writeTimed(keptTimed);

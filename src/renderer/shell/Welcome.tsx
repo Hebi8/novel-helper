@@ -17,10 +17,26 @@ export function Welcome({
 	open(root?: string, selected?: boolean): void;
 	dismiss(): void;
 }) {
+	const isIos = window.novelPlatform === 'ios';
 	const [icloudBooks, setICloudBooks] = useState<ListedBook[]>(initialICloudBooks);
+	const [localBooks, setLocalBooks] = useState<ListedBook[]>([]);
 	useEffect(() => {
 		setICloudBooks(initialICloudBooks);
 	}, [initialICloudBooks]);
+	useEffect(() => {
+		if (!ready || !isIos || !window.novelMobile) {
+			return;
+		}
+		let alive = true;
+		void window.novelMobile.listLocalBooks().then((books) => {
+			if (alive) {
+				setLocalBooks(books);
+			}
+		});
+		return () => {
+			alive = false;
+		};
+	}, [ready, isIos]);
 	useEffect(() => {
 		if (!ready) {
 			return;
@@ -54,7 +70,16 @@ export function Welcome({
 			<button className="open-folder" onClick={() => open()}>
 				{zh.openFolder}
 			</button>
-			<button className="open-folder" onClick={() => open()}>
+			<button
+				className="open-folder"
+				onClick={() => {
+					if (isIos && window.novelMobile) {
+						window.novelMobile.openNewBookSheet();
+					} else {
+						open();
+					}
+				}}
+			>
 				{zh.newBook}
 			</button>
 			{recent.length ? (
@@ -71,6 +96,16 @@ export function Welcome({
 				<section aria-label={zh.icloudBooks}>
 					<h2>{zh.icloudBooks}</h2>
 					{icloudBooks.map((item) => (
+						<button key={item.root} onClick={() => open(item.root)}>
+							{item.name}
+						</button>
+					))}
+				</section>
+			) : null}
+			{isIos && localBooks.length ? (
+				<section aria-label={zh.localBooks}>
+					<h2>{zh.localBooks}</h2>
+					{localBooks.map((item) => (
 						<button key={item.root} onClick={() => open(item.root)}>
 							{item.name}
 						</button>

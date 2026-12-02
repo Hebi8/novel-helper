@@ -49,7 +49,15 @@ export function commands(target: CommandTarget): Record<MenuCommand, () => void>
 		nextTab: () => docs.moveTab(1),
 		find: () => editor()?.find(),
 		manual: () => {
-			editor()?.ghost.send({ type: 'manual' });
+			const current = editor();
+			if (!current) {
+				return;
+			}
+			if (!current.view.hasFocus) {
+				current.view.focus();
+			}
+			current.ghost.send({ type: 'focus' });
+			current.ghost.send({ type: 'manual' });
 		},
 		'left:toggle': target.toggleLeft,
 		'right:toggle': target.toggleRight,

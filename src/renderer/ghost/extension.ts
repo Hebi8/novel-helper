@@ -4,9 +4,12 @@ import { isolateHistory } from '@codemirror/commands';
 import { initialGhost, transition, type GhostEvent, type GhostState, type Position } from './machine';
 import type { AppAPI } from '../../shared/api';
 export const ghostInsertion = Annotation.define<boolean>();
-const setGhost = StateEffect.define<{ at: number; text: string }>();
+const setGhost = StateEffect.define<{ at: number; text: string; onTap?: () => void }>();
 class GhostWidget extends WidgetType {
-	constructor(readonly text: string) {
+	constructor(
+		readonly text: string,
+		readonly onTap?: () => void,
+	) {
 		super();
 	}
 	eq(other: GhostWidget): boolean {
@@ -18,6 +21,17 @@ class GhostWidget extends WidgetType {
 		span.textContent = this.text;
 		span.setAttribute('aria-hidden', 'true');
 		span.contentEditable = 'false';
+		if (
+			this.onTap &&
+			typeof window !== 'undefined' &&
+			(window.novelPlatform === 'ios' || window.matchMedia?.('(pointer: coarse)').matches)
+		) {
+			span.addEventListener('pointerdown', (event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				this.onTap?.();
+			});
+		}
 		return span;
 	}
 	get lineBreaks(): number {
@@ -34,7 +48,9 @@ const ghosts = StateField.define<DecorationSet>({
 		for (const effect of tr.effects) {
 			if (effect.is(setGhost)) {
 				value = effect.value.text
-					? Decoration.set([Decoration.widget({ widget: new GhostWidget(effect.value.text), side: 1 }).range(effect.value.at)])
+					? Decoration.set([
+							Decoration.widget({ widget: new GhostWidget(effect.value.text, effect.value.onTap), side: 1 }).range(effect.value.at),
+						])
 					: Decoration.none;
 			}
 		}
@@ -57,6 +73,7 @@ export class GhostController {
 		private debounceMs: number,
 		private readonly nextRequestId: () => number,
 		private readonly composition: { start(): void; end(text: string): void },
+		private readonly onGhostChanged?: (text: string) => void,
 	) {
 		this.state = initialGhost({ text: '', offset: 0, empty: true, chapter, prose: /\.(md|txt)$/.test(path) });
 	}
@@ -100,9 +117,19 @@ export class GhostController {
 					break;
 				case 'hide':
 					this.view?.dispatch({ effects: setGhost.of({ at: 0, text: '' }) });
+					this.onGhostChanged?.('');
 					break;
 				case 'show':
-					this.view?.dispatch({ effects: setGhost.of({ at: this.state.position.offset, text: action.text }) });
+					this.view?.dispatch({
+						effects: setGhost.of({
+							at: this.state.position.offset,
+							text: action.text,
+							onTap: () => {
+								this.send({ type: 'tab' });
+							},
+						}),
+					});
+					this.onGhostChanged?.(action.text);
 					break;
 				case 'insert': {
 					const at = this.view!.state.selection.main.head;
