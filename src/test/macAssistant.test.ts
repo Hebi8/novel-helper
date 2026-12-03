@@ -1,12 +1,13 @@
 import { test, type TestContext } from 'node:test';
 import * as assert from 'node:assert/strict';
 import fsp = require('node:fs/promises');
-import { cp, mkdtemp, mkdir, readFile, writeFile, rm, symlink, readdir, rename, lstat, readlink } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, writeFile, rm, symlink, readdir, rename, lstat, readlink, chmod } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, basename, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
-import { AgentClient, CLAUDE_ADAPTER } from '../acp/client';
+import { AgentClient, CLAUDE_ADAPTER, DEFAULT_AGY_MODEL } from '../acp/client';
+import { assistantMessages as m } from '../shared/strings';
 import { AssistantService, assistantTranscriptPath, recordRevertToDisk, shouldRecordRevert } from '../main/assistant/service';
 import { AssistantRegistry } from '../main/assistant/registry';
 import { BookSnapshots } from '../main/assistant/snapshots';
@@ -50,7 +51,11 @@ async function until<T>(get: () => T | undefined | false, description: string): 
 	}
 	throw new Error(`Timed out waiting for ${description}`);
 }
-async function fixture(t: TestContext, flags: string[] = []) {
+async function fixture(
+	t: TestContext,
+	flags: string[] = [],
+	extraOptions: { environment?: () => Promise<void>; resolveAgy?: () => string | undefined } = {},
+) {
 	const root = await mkdtemp(join(tmpdir(), 'novel-assistant-'));
 	const book = join(root, 'book');
 	const userData = join(root, 'data');
@@ -72,6 +77,7 @@ async function fixture(t: TestContext, flags: string[] = []) {
 		targetRoot = book,
 		names: () => Promise<StoryNames> = async () => bookNames(index),
 		store: SettingsStore = settings,
+		overrides: { environment?: () => Promise<void>; resolveAgy?: () => string | undefined } = extraOptions,
 	) => {
 		const service = new AssistantService({
 			root: targetRoot,
@@ -85,7 +91,8 @@ async function fixture(t: TestContext, flags: string[] = []) {
 			selectAssistantOption: (agent, id, value, options) => store.setAssistantSelection(agent, id, value, options),
 			syncAssistantOptions: (agent, options) => store.syncAssistantOptions(agent, options),
 			names,
-			environment: async () => {},
+			environment: overrides.environment ?? (async () => {}),
+			...(overrides.resolveAgy ? { resolveAgy: overrides.resolveAgy } : {}),
 		});
 		services.push(service);
 		await service.load();
@@ -1567,4 +1574,435 @@ test('book close and shutdown drain wait for in-flight revert refresh and transc
 		index.refreshPaths = realRefresh;
 		await registry.closeAll();
 	}
+});
+
+test('the agy preset defaults to pure isolated mode and gemini-4-hydrogen, preserves manual model picks, and restarts when toggling customizations', async (t) => {
+	const { service, settings, userData, book, index, open } = await fixture(t, [], { resolveAgy: () => '/fake/bin/agy' });
+	settings.set('assistant.agent', 'agy');
+	settings.set('assistant.agyCustomizations', false);
+
+	const startedCommands: Array<{ command: string; args: string[]; mode?: string }> = [];
+	const statuses: string[] = [];
+	const offStatus = service.onChanged((event) => {
+		if (event.type === 'status' && event.status) {
+			statuses.push(event.status);
+		}
+	});
+	const realStart = AgentClient.start;
+	const agyModels = '--models=gemini-4-neon:Gemini 4 Neon,gemini-4-carbon:Gemini 4 Carbon,gemini-4-hydrogen:Gemini 4 Hydrogen';
+	const agyEfforts = '--efforts=low:Low,medium:Medium,high:High,xhigh:Extra';
+	t.mock.method(
+		AgentClient,
+		'start',
+		(
+			chosen: Parameters<typeof realStart>[0],
+			cwd: Parameters<typeof realStart>[1],
+			handlers: Parameters<typeof realStart>[2],
+			signal: Parameters<typeof realStart>[3],
+		) => {
+			startedCommands.push({ command: chosen.command, args: [...chosen.args], mode: chosen.mode });
+			return realStart(
+				{ command: process.execPath, args: [fakeAgent, '--options', '--modes', '--close', agyModels, agyEfforts], mode: chosen.mode },
+				cwd,
+				handlers,
+				signal,
+			);
+		},
+	);
+
+	// 1. Pure mode probe creates <userData>/agy-gemini, passes isolated flags, and switches default model to gemini-4-hydrogen.
+	const expectedGeminiDir = join(userData, 'agy-gemini');
+	assert.equal(existsSync(expectedGeminiDir), false);
+	assert.equal(await service.probe(), true);
+	assert.equal(existsSync(expectedGeminiDir), true);
+	assert.equal(startedCommands.length, 1);
+	assert.equal(startedCommands[0].command, '/fake/bin/agy');
+	assert.deepEqual(startedCommands[0].args, ['acp', '--gemini-dir', expectedGeminiDir, '--include-default-customizations=false']);
+	assert.equal(startedCommands[0].mode, 'default');
+	assert.equal(service.state().options[0].value, DEFAULT_AGY_MODEL);
+
+	await service.send('config');
+	assert.equal(said(service), `model=${DEFAULT_AGY_MODEL} effort=medium`);
+	assert.equal(statuses.includes(m.firstStart), false);
+	await service.dispose();
+
+	// 2. Reloading from disk lazily shows cached gemini-4-hydrogen and restores it on new process start.
+	const reloadedSettings = new SettingsStore(userData);
+	const reopened = await open(book, async () => bookNames(index), reloadedSettings);
+	assert.equal(reopened.state().options[0].value, DEFAULT_AGY_MODEL);
+	const statusesReopen: string[] = [];
+	reopened.onChanged((event) => {
+		if (event.type === 'status' && event.status) {
+			statusesReopen.push(event.status);
+		}
+	});
+	await reopened.send('config');
+	assert.equal(said(reopened), `model=${DEFAULT_AGY_MODEL} effort=medium`);
+	assert.equal(statusesReopen[0], m.starting);
+
+	// 3. Once the user explicitly selects another model (Gemini 4 Neon), it takes precedence on subsequent sessions & reloads.
+	assert.equal(await reopened.setOption('model', 'gemini-4-neon'), true);
+	await reopened.newSession();
+	await reopened.send('config');
+	assert.equal(said(reopened), 'model=gemini-4-neon effort=medium');
+	await reopened.dispose();
+
+	const afterManualPick = await open(book, async () => bookNames(index), new SettingsStore(userData));
+	assert.equal(afterManualPick.state().options[0].value, 'gemini-4-neon');
+	await afterManualPick.send('config');
+	assert.equal(said(afterManualPick), 'model=gemini-4-neon effort=medium');
+
+	// 4. Enabling assistant.agyCustomizations restarts agy with bare ['acp'] while preserving manual model choice and transcript.
+	const liveSettings = new SettingsStore(userData);
+	const withCustomizations = await open(book, async () => bookNames(index), liveSettings);
+	const itemsBeforeToggle = withCustomizations.state().items.length;
+	assert.ok(itemsBeforeToggle > 0);
+	liveSettings.set('assistant.agyCustomizations', true);
+	withCustomizations.refreshOptions();
+	await withCustomizations.send('config');
+	assert.deepEqual(startedCommands.at(-1)?.args, ['acp']);
+	assert.equal(startedCommands.at(-1)?.mode, 'default');
+	assert.equal(said(withCustomizations), 'model=gemini-4-neon effort=medium');
+	assert.ok(withCustomizations.state().items.length > itemsBeforeToggle);
+	offStatus();
+});
+
+test('agy preserves saved transcript and notes across Dock login PATH loading and agyCustomizations toggles', async (t) => {
+	const { service, settings, userData, book, index, open, revert } = await fixture(t, [], { resolveAgy: () => '/opt/homebrew/bin/agy' });
+	settings.set('assistant.agent', 'agy');
+	settings.set('assistant.agyCustomizations', false);
+
+	const startedCommands: Array<{ command: string; args: string[] }> = [];
+	const realStart = AgentClient.start;
+	let resumeEnabled = true;
+	const agyModels = '--models=gemini-4-neon:Gemini 4 Neon,gemini-4-hydrogen:Gemini 4 Hydrogen';
+	t.mock.method(
+		AgentClient,
+		'start',
+		(
+			chosen: Parameters<typeof realStart>[0],
+			cwd: Parameters<typeof realStart>[1],
+			handlers: Parameters<typeof realStart>[2],
+			signal: Parameters<typeof realStart>[3],
+		) => {
+			startedCommands.push({ command: chosen.command, args: [...chosen.args] });
+			const extraFlags = resumeEnabled ? ['--resume'] : [];
+			return realStart(
+				{ command: process.execPath, args: [fakeAgent, '--options', '--modes', '--close', ...extraFlags, agyModels], mode: chosen.mode },
+				cwd,
+				handlers,
+				signal,
+			);
+		},
+	);
+
+	// 1. Seed a saved agy conversation with a turn change and a revert note, then close the window.
+	await service.send(`${command('write', chapter, '第一版改动')}\nsession\nsay 已写第一版`);
+	const originalSessionId = said(service).split(' ')[0];
+	const recordId = itemsOf(service, 'turn')[0].record!;
+	await revert(recordId);
+	const savedItemCount = service.state().items.length;
+	await service.dispose();
+
+	// 2. Reopen under simulated Dock launch where PATH lacks agy until prepareAgentEnvironment() runs.
+	let envLoaded = false;
+	let resolvedBeforeEnv = false;
+	const dockReopened = await open(book, async () => bookNames(index), new SettingsStore(userData), {
+		environment: async () => {
+			envLoaded = true;
+		},
+		resolveAgy: () => {
+			if (!envLoaded) {
+				resolvedBeforeEnv = true;
+				return undefined;
+			}
+			return '/opt/homebrew/bin/agy';
+		},
+	});
+	// Cached options and transcript are visible immediately before login PATH loads.
+	assert.equal(dockReopened.state().items.length, savedItemCount);
+	assert.equal(dockReopened.state().options[0]?.value, DEFAULT_AGY_MODEL);
+	await dockReopened.send('session\necho');
+	assert.equal(resolvedBeforeEnv, false);
+	assert.equal(envLoaded, true);
+	assert.ok(said(dockReopened).startsWith(originalSessionId), 'Dock reopen should resume the saved agy session');
+	assert.match(said(dockReopened), /作者刚把故事目录退回/, 'Dock reopen must preserve pending revert notes');
+	assert.ok(dockReopened.state().items.length > savedItemCount, 'Dock reopen must preserve prior transcript items');
+	await dockReopened.dispose();
+
+	// 3. Toggling agyCustomizations + background probe (with uncached options) must not wipe transcript, overwrite session id, or emit newConversation.
+	const freshUserSettings = new SettingsStore(join(userData, 'uncached-settings'));
+	freshUserSettings.set('assistant.agent', 'agy');
+	freshUserSettings.set('assistant.agyCustomizations', true);
+	resumeEnabled = false; // Simulate ~/.gemini store not having the pure-mode session id.
+	const toggled = await open(book, async () => bookNames(index), freshUserSettings, {
+		resolveAgy: () => '/opt/homebrew/bin/agy',
+	});
+	const beforeProbeItems = toggled.state().items.length;
+	const beforeProbeNotices = itemsOf(toggled, 'notice').length;
+	assert.equal(await toggled.probe(), true);
+	assert.deepEqual(startedCommands.at(-1)?.args, ['acp']);
+	assert.equal(toggled.state().items.length, beforeProbeItems);
+	assert.equal(itemsOf(toggled, 'notice').length, beforeProbeNotices);
+
+	// 4. Toggling back to pure mode before sending still resumes the original pure-mode session id without newConversation.
+	resumeEnabled = true;
+	freshUserSettings.set('assistant.agyCustomizations', false);
+	toggled.refreshOptions();
+	await toggled.send('session');
+	assert.ok(said(toggled).startsWith(originalSessionId), 'toggling back before sending should still resume the original session');
+	assert.equal(
+		itemsOf(toggled, 'notice').some((n) => n.text === m.newConversation),
+		false,
+	);
+
+	// 5. Toggling to customizations=true on a live process and sending stops the old process, preserves transcript, and emits newConversation once.
+	resumeEnabled = false;
+	const countBeforeCustomSend = toggled.state().items.length;
+	freshUserSettings.set('assistant.agyCustomizations', true);
+	toggled.refreshOptions();
+	await toggled.send('session');
+	assert.deepEqual(startedCommands.at(-1)?.args, ['acp']);
+	assert.notEqual(said(toggled).split(' ')[0], originalSessionId);
+	assert.ok(toggled.state().items.length > countBeforeCustomSend);
+	assert.equal(itemsOf(toggled, 'notice').filter((n) => n.text === m.newConversation).length, 1);
+});
+
+test('agy preset explains missing CLI, IDE-only launcher symlink, unauthenticated login, immediate start exit, and fallback usage model name accurately', async (t) => {
+	// 1. Missing agy binary explains agyMissing (not npxMissing) without calling AgentClient.start or creating agy-gemini.
+	const missing = await fixture(t);
+	missing.settings.set('assistant.agent', 'agy');
+	const startSpyMissing = t.mock.method(AgentClient, 'start');
+	const prevPath = process.env.PATH;
+	const prevHome = process.env.HOME;
+	try {
+		const emptyDir = join(missing.root, 'empty-env');
+		await mkdir(emptyDir, { recursive: true });
+		process.env.PATH = emptyDir;
+		process.env.HOME = emptyDir;
+		await missing.service.send('say 不会启动');
+		assert.equal(startSpyMissing.mock.callCount(), 0);
+		assert.equal(existsSync(join(missing.userData, 'agy-gemini')), false);
+		assert.equal(itemsOf(missing.service, 'notice').at(-1)?.text, m.agyMissing);
+	} finally {
+		process.env.PATH = prevPath;
+		process.env.HOME = prevHome;
+		startSpyMissing.mock.restore();
+	}
+
+	// 1b. When ONLY an Antigravity.app IDE launcher symlink exists on PATH, agy never spawns it and explains agyMissing.
+	const ideOnly = await fixture(t);
+	ideOnly.settings.set('assistant.agent', 'agy');
+	const startSpyIde = t.mock.method(AgentClient, 'start');
+	const prevPathIde = process.env.PATH;
+	const prevHomeIde = process.env.HOME;
+	try {
+		const fakeAppBin = join(ideOnly.root, 'Antigravity.app', 'Contents', 'Resources', 'app', 'bin');
+		const fakePathBin = join(ideOnly.root, 'ide-path-bin');
+		const emptyHome = join(ideOnly.root, 'empty-home');
+		await mkdir(fakeAppBin, { recursive: true });
+		await mkdir(fakePathBin, { recursive: true });
+		await mkdir(emptyHome, { recursive: true });
+		const ideTarget = join(fakeAppBin, 'antigravity');
+		await writeFile(ideTarget, '#!/bin/sh\nexit 0\n');
+		await chmod(ideTarget, 0o755);
+		await symlink(ideTarget, join(fakePathBin, 'agy'));
+		process.env.PATH = fakePathBin;
+		process.env.HOME = emptyHome;
+		await ideOnly.service.send('say 不应打开 IDE');
+		assert.equal(startSpyIde.mock.callCount(), 0);
+		assert.equal(existsSync(join(ideOnly.userData, 'agy-gemini')), false);
+		assert.equal(itemsOf(ideOnly.service, 'notice').at(-1)?.text, m.agyMissing);
+	} finally {
+		process.env.PATH = prevPathIde;
+		process.env.HOME = prevHomeIde;
+		startSpyIde.mock.restore();
+	}
+
+	// 2. Unauthenticated agy explains authAgy (with `agy acp --login`).
+	const auth = await fixture(t, [], { resolveAgy: () => '/fake/bin/agy' });
+	auth.settings.set('assistant.agent', 'agy');
+	const realStart = AgentClient.start;
+	t.mock.method(
+		AgentClient,
+		'start',
+		(
+			chosen: Parameters<typeof realStart>[0],
+			cwd: Parameters<typeof realStart>[1],
+			handlers: Parameters<typeof realStart>[2],
+			signal: Parameters<typeof realStart>[3],
+		) => realStart({ command: process.execPath, args: [fakeAgent, '--auth'], mode: chosen.mode }, cwd, handlers, signal),
+	);
+	await auth.service.send('say 未登录');
+	assert.equal(itemsOf(auth.service, 'notice').at(-1)?.text, m.authAgy);
+
+	// 3. Immediate exit on agy start uses agy-specific message and never blames Claude adapter or Node.js 22.
+	t.mock.restoreAll();
+	const exited = await fixture(t, [], { resolveAgy: () => '/fake/bin/agy' });
+	exited.settings.set('assistant.agent', 'agy');
+	t.mock.method(
+		AgentClient,
+		'start',
+		(
+			chosen: Parameters<typeof realStart>[0],
+			cwd: Parameters<typeof realStart>[1],
+			handlers: Parameters<typeof realStart>[2],
+			signal: Parameters<typeof realStart>[3],
+		) => realStart({ command: process.execPath, args: [fakeAgent, '--exit-on-start'], mode: chosen.mode }, cwd, handlers, signal),
+	);
+	await exited.service.send('say 立即退出');
+	const exitText = itemsOf(exited.service, 'notice').at(-1)!.text;
+	assert.match(exitText, /Antigravity/);
+	assert.doesNotMatch(exitText, /Claude|Node\.js/);
+
+	// 4. Custom immediate exit also avoids blaming Claude adapter or Node.js 22.
+	t.mock.restoreAll();
+	const customExited = await fixture(t, ['--exit-on-start']);
+	await customExited.service.send('say 自定义退出');
+	const customExitText = itemsOf(customExited.service, 'notice').at(-1)!.text;
+	assert.match(customExitText, /启动/);
+	assert.doesNotMatch(customExitText, /Claude|Node\.js/);
+
+	// 5. Fallback usage model name when agy reports no model configOption is Google Antigravity.
+	const noOptions = await fixture(t, [], { resolveAgy: () => '/fake/bin/agy' });
+	noOptions.settings.set('assistant.agent', 'agy');
+	t.mock.method(
+		AgentClient,
+		'start',
+		(
+			chosen: Parameters<typeof realStart>[0],
+			cwd: Parameters<typeof realStart>[1],
+			handlers: Parameters<typeof realStart>[2],
+			signal: Parameters<typeof realStart>[3],
+		) => realStart({ command: process.execPath, args: [fakeAgent], mode: chosen.mode }, cwd, handlers, signal),
+	);
+	await noOptions.service.send('usage 120 30 0 0\nsay 无模型选项');
+	const byModel = totalsFor(await noOptions.usage.load(), dayKey(new Date()));
+	assert.equal(byModel[assistantUsageKey('Google Antigravity')]?.requests, 1);
+});
+
+test('mid-probe agent switch does not falsely mark the newly selected agent as already probed', async (t) => {
+	const { service, settings } = await fixture(t, ['--options', '--models=sonnet:AgentA']);
+	const realSync = settings.syncAssistantOptions.bind(settings);
+	let switched = false;
+	t.mock.method(settings, 'syncAssistantOptions', (agent: string, options: Parameters<typeof realSync>[1]) => {
+		realSync(agent, options);
+		if (!switched) {
+			switched = true;
+			// Switch to Agent B right before Agent A's probe() completion callback runs.
+			settings.set('assistant.args', [fakeAgent, '--options', '--models=opus:AgentB']);
+		}
+	});
+
+	assert.equal(await service.probe(), true);
+	assert.equal(switched, true);
+	// Agent B must NOT have been added to probedAgents by Agent A's completion handler.
+	assert.equal(await service.probe(), true);
+	assert.equal(service.state().options[0]?.value, 'opus');
+	assert.equal(service.state().options[0]?.values[0]?.name, 'AgentB');
+});
+
+test('custom agent --gemini-dir argument does not mkdir in the main process working directory', async (t) => {
+	// package.json is an existing regular file in process.cwd(); attempting mkdir on it throws EEXIST.
+	const { service } = await fixture(t, ['--gemini-dir', 'package.json']);
+	await service.send('say 自定义参数不受干扰');
+	assert.equal(said(service), '自定义参数不受干扰');
+});
+
+test('a failed agy plugin-mode probe does not block probing after toggling back to pure mode', async (t) => {
+	const { service, settings } = await fixture(t, [], { resolveAgy: () => '/fake/bin/agy' });
+	settings.set('assistant.agent', 'agy');
+	settings.set('assistant.agyCustomizations', true);
+
+	const realStart = AgentClient.start;
+	const agyModels = '--models=gemini-4-neon:Gemini 4 Neon,gemini-4-hydrogen:Gemini 4 Hydrogen';
+	t.mock.method(
+		AgentClient,
+		'start',
+		(
+			chosen: Parameters<typeof realStart>[0],
+			cwd: Parameters<typeof realStart>[1],
+			handlers: Parameters<typeof realStart>[2],
+			signal: Parameters<typeof realStart>[3],
+		) => {
+			const pluginMode = chosen.args.length === 1 && chosen.args[0] === 'acp';
+			return realStart(
+				{
+					command: process.execPath,
+					args: pluginMode ? [fakeAgent, '--exit-on-start'] : [fakeAgent, '--options', '--modes', agyModels],
+					mode: chosen.mode,
+				},
+				cwd,
+				handlers,
+				signal,
+			);
+		},
+	);
+
+	// Plugin-mode probe fails and marks only the plugin launchKey as probed.
+	assert.equal(await service.probe(), false);
+	assert.deepEqual(service.state().options, []);
+
+	// Toggling back to pure mode has a distinct launchKey and probes cleanly.
+	settings.set('assistant.agyCustomizations', false);
+	service.refreshOptions();
+	assert.equal(await service.probe(), true);
+	assert.equal(service.state().options[0]?.value, DEFAULT_AGY_MODEL);
+});
+
+test('switching to another agent for probe or a failed send preserves the existing saved conversation until a turn actually starts', async (t) => {
+	const { service, settings, book, userData, root, revert } = await fixture(t, ['--resume']);
+	const transcriptFile = assistantTranscriptPath(userData, book);
+
+	// 1. Establish a saved conversation with a revert note on Agent A.
+	await service.send(`${command('write', chapter, '代理A改稿')}\nsession\nsay 代理A回复`);
+	const sessionIdA = said(service).split(' ')[0];
+	const recordId = itemsOf(service, 'turn')[0].record!;
+	await revert(recordId);
+	const savedItemsBefore = structuredClone(service.state().items);
+
+	// 2. Switching Settings to Agent B and running probe() must NOT wipe Agent A's transcript or disk session.
+	settings.set('assistant.args', [fakeAgent, '--options', '--models=opus:AgentB']);
+	service.refreshOptions();
+	assert.equal(await service.probe(), true);
+	assert.equal(service.state().options[0]?.value, 'opus');
+	assert.deepEqual(service.state().items, savedItemsBefore);
+	const onDiskAfterProbe = JSON.parse(await readFile(transcriptFile, 'utf8')) as {
+		session?: { id?: string };
+		items: Item[];
+		notes?: string[];
+	};
+	assert.equal(onDiskAfterProbe.session?.id, sessionIdA);
+	assert.equal(onDiskAfterProbe.items.length, savedItemsBefore.length);
+	assert.equal(onDiskAfterProbe.notes?.length, 1);
+
+	// 3. Attempting send() against a broken custom command fails on start without wiping Agent A's saved conversation.
+	settings.set('assistant.command', join(root, 'no-such-agent'));
+	settings.set('assistant.args', []);
+	service.refreshOptions();
+	assert.equal(await service.send('say 不应清空旧对话'), false);
+	assert.ok(itemsOf(service, 'agent').some((item) => item.text.includes('代理A回复')));
+	assert.ok(itemsOf(service, 'notice').some((notice) => notice.level === 'error'));
+
+	// 4. Switching back to Agent A still resumes its original session and delivers the preserved revert note.
+	settings.set('assistant.command', process.execPath);
+	settings.set('assistant.args', [fakeAgent, '--resume']);
+	service.refreshOptions();
+	await service.send('session\necho');
+	assert.ok(said(service).startsWith(sessionIdA));
+	assert.match(said(service), /作者刚把故事目录退回/);
+
+	// 5. Actually starting a turn on Agent B replaces the transcript cleanly without emitting a stale newConversation notice.
+	settings.set('assistant.args', [fakeAgent, '--options', '--models=opus:AgentB']);
+	service.refreshOptions();
+	assert.equal(await service.send('say 真正切换到B'), true);
+	assert.equal(said(service), '真正切换到B');
+	assert.equal(
+		itemsOf(service, 'agent').some((item) => item.text.includes('代理A回复')),
+		false,
+	);
+	assert.equal(
+		itemsOf(service, 'notice').some((notice) => notice.text === m.newConversation),
+		false,
+	);
 });

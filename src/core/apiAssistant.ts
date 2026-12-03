@@ -4,6 +4,7 @@
 
 import { editorContextBlock, revertNote, workspaceBrief, type EditorContext } from './assistantBrief';
 import { comparePaths } from './naturalSort';
+import { isAgentInstructionFile } from './permission';
 import type { StoryNames } from './scaffold';
 import { MAX_FILE_BYTES, skipsFolder, titleOf, type Change, type SnapshotRecord } from './snapshot';
 import { leadsOut } from './story';
@@ -93,7 +94,7 @@ const MAX_SEARCH_MATCHES = 100;
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_READ_LINES = 800;
 const KEPT_MESSAGES = 80;
-const PROVIDER_ORDER: readonly ProviderId[] = ['anthropic', 'openai', 'deepseek', 'gemini', 'openaiCompatible'];
+const PROVIDER_ORDER: readonly ProviderId[] = ['gemini', 'anthropic', 'openai', 'deepseek', 'openaiCompatible'];
 
 const SEARCHABLE_EXTENSIONS = /\.(md|txt|json)$/i;
 
@@ -153,12 +154,13 @@ function normalizeBookRelPath(raw: string, allowEmpty = false): string {
 
 /**
  * Normal story folders/files and `.novel-helper/{buoys,templates,project.json}`
- * are auto-allowed for mutating tools; any other dot-file or dot-folder
- * (e.g. `.claude/...`, `.gitignore`) must ask the writer first.
+ * are auto-allowed for mutating tools; any other dot-file, dot-folder
+ * (e.g. `.gemini/...`, `.agents/...`, `.claude/...`, `.gitignore`), or root-level
+ * agent instruction file (`GEMINI.md`, `AGENTS.md`, `CLAUDE.md`) must ask the writer first.
  */
 export function isAutoAllowedWritePath(relPath: string): boolean {
 	const parts = relPath.split('/');
-	if (parts.length === 0) {
+	if (parts.length === 0 || isAgentInstructionFile(parts)) {
 		return false;
 	}
 	if (parts[0] === '.novel-helper') {
@@ -483,12 +485,13 @@ export class ApiAssistant implements AssistantAPI {
 	private persisted = false;
 
 	constructor(private readonly adapter: BookHostAdapter) {
-		this.lastSettingsSig = this.settingsSignature();
+		this.lastSettingsSig = this.defaultTargetSignature();
 	}
 
-	private settingsSignature(): string {
+	private defaultTargetSignature(): string {
 		const s = this.adapter.settings();
-		return JSON.stringify([s['assistant.apiProvider'], s['assistant.apiModel'], s.provider]);
+		const target = resolveDefaultModelTarget(s);
+		return JSON.stringify([s['assistant.apiProvider'], s['assistant.apiModel'], target.provider, target.model]);
 	}
 
 	async load(): Promise<void> {
@@ -586,10 +589,10 @@ export class ApiAssistant implements AssistantAPI {
 	}
 
 	async refreshOptions(): Promise<void> {
-		const sig = this.settingsSignature();
+		const sig = this.defaultTargetSignature();
 		if (sig !== this.lastSettingsSig) {
 			this.lastSettingsSig = sig;
-			// Settings explicitly changed assistant provider/model: drop stale picker override so settings take effect.
+			// Settings changed the effective default assistant target: drop stale picker override so settings take effect.
 			delete this.selected.model;
 			await this.adapter.saveSelectedOptions?.({ ...this.selected });
 		}
@@ -637,7 +640,7 @@ export class ApiAssistant implements AssistantAPI {
 
 		// Ensure there is always at least one choice even when openaiCompatible has no model configured yet.
 		if (!modelValues.length) {
-			const fallbackProvider: ProviderId = 'anthropic';
+			const fallbackProvider: ProviderId = 'gemini';
 			addChoice(fallbackProvider, PROVIDERS[fallbackProvider].defaultModel);
 		}
 

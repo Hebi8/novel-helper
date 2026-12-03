@@ -230,15 +230,88 @@ function anthropicToolTurn(options: {
 }
 
 describe('Single-API Assistant (ApiAssistant)', () => {
-	test('auto-allow write path policy permits story & safe .novel-helper files but asks on other dot-paths', () => {
+	test('auto-allow write path policy permits story & safe .novel-helper files but asks on other dot-paths and root agent instruction files', () => {
 		assert.equal(isAutoAllowedWritePath('正文/第1章.md'), true);
+		assert.equal(isAutoAllowedWritePath('正文/CLAUDE.md'), true);
 		assert.equal(isAutoAllowedWritePath('.novel-helper/project.json'), true);
 		assert.equal(isAutoAllowedWritePath('.novel-helper/buoys/ch1.json'), true);
 		assert.equal(isAutoAllowedWritePath('.novel-helper/templates/人物.md'), true);
+		assert.equal(isAutoAllowedWritePath('.gemini/settings.json'), false);
+		assert.equal(isAutoAllowedWritePath('.agents/skills/demo/SKILL.md'), false);
 		assert.equal(isAutoAllowedWritePath('.claude/settings.json'), false);
+		assert.equal(isAutoAllowedWritePath('GEMINI.md'), false);
+		assert.equal(isAutoAllowedWritePath('AGENTS.md'), false);
+		assert.equal(isAutoAllowedWritePath('CLAUDE.md'), false);
+		assert.equal(isAutoAllowedWritePath('gemini.md'), false);
 		assert.equal(isAutoAllowedWritePath('.gitignore'), false);
 		assert.equal(isAutoAllowedWritePath('.novel-helper/secret.json'), false);
 		assert.equal(isAutoAllowedWritePath('正文/.hidden.md'), false);
+	});
+
+	test('defaults to Gemini (gemini-3.5-flash-lite), falls back to Gemini when unconfigured, and refreshes immediately when gemini.model changes', async () => {
+		const server = await serve(async (res) => {
+			await stream(res, [
+				OPENAI_START,
+				openaiText('默认 Gemini 回复。'),
+				openaiUsage({ prompt_tokens: 40, completion_tokens: 10 }),
+				OPENAI_END,
+			]);
+		});
+
+		const h = await createHarness({
+			serverUrl: server.baseUrl,
+			secrets: { gemini: 'sk-gem-default' },
+		});
+		const initial = await h.assistant.state();
+		const modelOpt = initial.options.find((opt) => opt.category === 'model')!;
+		assert.equal(modelOpt.value, 'gemini:gemini-3.5-flash-lite');
+		assert.equal(modelOpt.values[0].value, 'gemini:gemini-3.5-flash-lite');
+
+		await h.assistant.send('默认服务商测试');
+		assert.equal(server.received.length, 1);
+		assert.equal(server.received[0].body.model, 'gemini-3.5-flash-lite');
+		assert.equal(h.recordedUsage[0].modelKey, assistantUsageKey('gemini/gemini-3.5-flash-lite'));
+
+		// Changing gemini.model while assistant.apiModel is empty immediately refreshes the active model option.
+		h.settings['gemini.model'] = 'gemini-3.5-pro';
+		await h.assistant.refreshOptions();
+		const refreshed = await h.assistant.state();
+		assert.equal(refreshed.options.find((opt) => opt.category === 'model')?.value, 'gemini:gemini-3.5-pro');
+
+		// Picking another provider in the assistant popover survives unrelated Continuation setting edits,
+		// while still refreshing the candidate list and only resetting when the effective default target changes.
+		assert.equal(await h.assistant.setOption('model', 'openai:gpt-6-luna'), true);
+		h.settings['anthropic.model'] = 'claude-opus-5-5';
+		h.settings.provider = 'deepseek';
+		h.settings['openaiCompatible.baseUrl'] = 'http://127.0.0.1:11434/v1';
+		h.settings['openaiCompatible.model'] = 'qwen-local';
+		await h.assistant.refreshOptions();
+		const afterUnrelated = (await h.assistant.state()).options.find((opt) => opt.category === 'model')!;
+		assert.equal(afterUnrelated.value, 'openai:gpt-6-luna');
+		assert.ok(afterUnrelated.values.some((entry) => entry.value === 'anthropic:claude-opus-5-5'));
+		assert.ok(afterUnrelated.values.some((entry) => entry.value === 'openaiCompatible:qwen-local'));
+
+		// Changing the model of the picked provider removes the stale choice and naturally falls back to default target.
+		h.settings['openai.model'] = 'gpt-6-pro';
+		await h.assistant.refreshOptions();
+		const afterPickedModelRenamed = (await h.assistant.state()).options.find((opt) => opt.category === 'model')!;
+		assert.equal(afterPickedModelRenamed.value, 'gemini:gemini-3.5-pro');
+		assert.ok(afterPickedModelRenamed.values.some((entry) => entry.value === 'openai:gpt-6-pro'));
+
+		// Explicitly changing the effective default assistant target (gemini.model) overrides any active picker choice.
+		assert.equal(await h.assistant.setOption('model', 'openai:gpt-6-pro'), true);
+		h.settings['gemini.model'] = 'gemini-3.5-flash-lite';
+		await h.assistant.refreshOptions();
+		assert.equal((await h.assistant.state()).options.find((opt) => opt.category === 'model')?.value, 'gemini:gemini-3.5-flash-lite');
+
+		// When assistant.apiProvider is openaiCompatible with empty model and no keyed providers, fallbackProvider is gemini.
+		const unconfigured = await createHarness({
+			serverUrl: server.baseUrl,
+			secrets: { anthropic: '', deepseek: '', openai: '', gemini: '' },
+			settings: { 'assistant.apiProvider': 'openaiCompatible', 'openaiCompatible.model': '' },
+		});
+		const fallbackState = await unconfigured.assistant.state();
+		assert.equal(fallbackState.options.find((opt) => opt.category === 'model')?.value, 'gemini:gemini-3.5-flash-lite');
 	});
 
 	test('Anthropic multi-round tool loop exercises all 7 tools, preserves CRLF, sets cache breakpoints & thinking, and records #assistant usage', async () => {
@@ -296,7 +369,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 				'.git/config': '[core]\n',
 				'.novel-helper/snapshots/1.json': '{}',
 			},
-			settings: { 'usage.dailyLimitUsd': 0.0001, 'anthropic.model': 'claude-sonnet-5-5' },
+			settings: { 'assistant.apiProvider': 'anthropic', 'usage.dailyLimitUsd': 0.0001, 'anthropic.model': 'claude-sonnet-5-5' },
 		});
 
 		assert.equal(await h.assistant.setOption('thought_level', 'low'), true);
@@ -398,6 +471,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 
 		const h = await createHarness({
 			serverUrl: server.baseUrl,
+			settings: { 'assistant.apiProvider': 'anthropic' },
 			files: {
 				'正文/dup.md': '重复一\n重复二\n',
 				'正文/mixed.md': 'a\r\nb\nc\n',
@@ -506,7 +580,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 			await stream(res, anthropicToolTurn({ text: round === 2 ? '已放弃写入。' : '已写入配置。' }));
 		});
 
-		const h = await createHarness({ serverUrl: server.baseUrl });
+		const h = await createHarness({ serverUrl: server.baseUrl, settings: { 'assistant.apiProvider': 'anthropic' } });
 
 		const answerNextAsk = (allow: boolean) => {
 			const off = h.assistant.onChanged((event) => {
@@ -571,7 +645,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 			await stream(res, anthropicToolTurn({ text: '收到退回说明。' }));
 		});
 
-		const h = await createHarness({ serverUrl: server.baseUrl });
+		const h = await createHarness({ serverUrl: server.baseUrl, settings: { 'assistant.apiProvider': 'anthropic' } });
 
 		await h.assistant.send('改一下第1章');
 		assert.equal(h.bridge.getFileText(`${h.root}/正文/第1章.md`), '# 第1章\n\n改写后的内容。\n');
@@ -637,6 +711,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 		const hugeContent = 'A'.repeat(MAX_FILE_BYTES + 1024);
 		const h = await createHarness({
 			serverUrl: server.baseUrl,
+			settings: { 'assistant.apiProvider': 'anthropic' },
 			files: { '正文/huge.md': hugeContent },
 		});
 
@@ -669,7 +744,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 			]);
 		});
 
-		const hAnt = await createHarness({ serverUrl: anthropicServer.baseUrl });
+		const hAnt = await createHarness({ serverUrl: anthropicServer.baseUrl, settings: { 'assistant.apiProvider': 'anthropic' } });
 		await hAnt.assistant.send('测试 Anthropic 截断流');
 		assert.equal(hAnt.bridge.hasPath(`${hAnt.root}/正文/第1章.md`), true, 'truncated Anthropic stream must not execute trash_file');
 		assert.equal(hAnt.bridge.trashed.length, 0);
@@ -732,7 +807,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 			await stream(res, anthropicToolTurn({ text: '下一轮正常继续。' }));
 		});
 
-		const h = await createHarness({ serverUrl: server.baseUrl });
+		const h = await createHarness({ serverUrl: server.baseUrl, settings: { 'assistant.apiProvider': 'anthropic' } });
 		const off = h.assistant.onChanged((event) => {
 			if (event.type === 'item' && event.item.kind === 'ask' && !event.item.answer && !event.item.closed) {
 				off();
@@ -867,7 +942,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 
 		const h = await createHarness({
 			serverUrl: server.baseUrl,
-			settings: { 'anthropic.model': 'claude-sonnet-5-5' },
+			settings: { 'assistant.apiProvider': 'anthropic', 'anthropic.model': 'claude-sonnet-5-5' },
 		});
 		await h.assistant.send('测试思维块保序');
 		assert.equal(server.received.length, 2);
@@ -947,7 +1022,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 			await stream(res, anthropicToolTurn({ text: '下一轮正常回复。' }));
 		});
 
-		const h = await createHarness({ serverUrl: server.baseUrl });
+		const h = await createHarness({ serverUrl: server.baseUrl, settings: { 'assistant.apiProvider': 'anthropic' } });
 		await h.assistant.send('第一轮会触发 max_tokens');
 		// Truncated tool_use must NOT have executed.
 		assert.equal(h.bridge.hasPath(`${h.root}/正文/第1章.md`), true);
@@ -998,6 +1073,7 @@ describe('Single-API Assistant (ApiAssistant)', () => {
 
 		const h = await createHarness({
 			serverUrl: server.baseUrl,
+			settings: { 'assistant.apiProvider': 'anthropic' },
 			files: {
 				'正文/待删.md': '原始待删内容。\n',
 			},

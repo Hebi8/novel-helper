@@ -147,6 +147,14 @@ describe('which requests go through unasked', () => {
 		assert.equal(locate(story, at('.novel-helper', '.cache', 'x.json')), 'hidden');
 		assert.equal(locate(story, at('正文', '.novel-helper', 'project.json')), 'hidden');
 		assert.equal(locate(story, at('.vscode', 'settings.json')), 'hidden');
+		assert.equal(locate(story, at('.gemini', 'settings.json')), 'hidden');
+		assert.equal(locate(story, at('.agents', 'skills', 'demo', 'SKILL.md')), 'hidden');
+		assert.equal(locate(story, at('.claude', 'settings.json')), 'hidden');
+		assert.equal(locate(story, at('GEMINI.md')), 'hidden');
+		assert.equal(locate(story, at('AGENTS.md')), 'hidden');
+		assert.equal(locate(story, at('CLAUDE.md')), 'hidden');
+		assert.equal(locate(story, at('gemini.md')), 'hidden');
+		assert.equal(locate(story, at('正文', 'CLAUDE.md')), 'inside');
 		assert.equal(locate(story, at('.git', 'hooks', 'pre-commit')), 'hidden');
 		assert.equal(locate(story, at('资料', '.obsidian', 'app.json')), 'hidden');
 		assert.equal(locate(story, at('.gitignore')), 'inside');

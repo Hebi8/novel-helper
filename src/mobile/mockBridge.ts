@@ -697,7 +697,7 @@ export function createDemoIosBridge(): MemoryIosBridge {
 
 	return createMemoryIosBridge({
 		files: demoFiles,
-		secrets: { anthropic: 'sk-demo-key' },
+		secrets: { anthropic: 'sk-demo-key', gemini: 'sk-demo-gemini-key' },
 		appData: {
 			'settings.json': JSON.stringify({ enabled: true, trigger: 'manual', 'snapshots.intervalMinutes': 0 }),
 		},

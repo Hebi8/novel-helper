@@ -150,6 +150,7 @@ export const zh = {
 		'usage.dailyLimitUsd': '每日上限（美元，0 为不限）',
 		'usage.prices': '模型单价',
 		'assistant.agent': '助手 Agent',
+		'assistant.agyCustomizations': 'Antigravity 插件与 Hook',
 		'assistant.command': '自定义命令',
 		'assistant.args': '命令参数',
 		'assistant.apiProvider': '服务商',
@@ -182,6 +183,7 @@ export const zh = {
 		autoPair: '「」『』“”（）《》',
 		centerLine: '当前行固定在窗口中间',
 		dayStartHour: '熬夜写过 0 点也算在前一天',
+		agyCustomizations: '关闭时使用纯净环境，不加载本机全局插件与记忆',
 	},
 	lineHeights: {
 		tight: '紧',
@@ -489,12 +491,16 @@ export const assistantMessages = {
 	reverting: '正在退回…',
 	newConversation: '无法接上之前的会话，已新开会话；助手不记得上面的对话。',
 	noCommand: '自定义 agent 的启动命令为空，请在应用 settings.json 中填写 assistant.command 和 assistant.args。',
+	agyMissing: '找不到 agy 命令行。请安装 Google Antigravity CLI（如 ~/.local/bin/agy）后重试。',
 	npxMissing: '找不到 npx。请安装 Node.js 22 或更新版本，然后重新启动应用。',
 	commandMissing: (command: string) => `找不到启动命令「${command}」，请检查应用设置中的 assistant.command；也可以填写完整路径。`,
+	authAgy: '这台机器上的 Antigravity 尚未登录。请在终端运行 agy acp --login 完成登录后重试。助手使用它自己的登录。',
 	authClaude: '这台机器上的 Claude Code 尚未登录。请在终端运行 claude 完成登录后重试。助手使用它自己的登录。',
 	authCustom: 'agent 尚未登录。请用它自己的命令行完成登录后重试。',
-	exitedStart: (exit: string) =>
+	exitedStartAgy: (exit: string) => `Antigravity 刚启动就退出了（${exit}）。下方是最后的输出。请确认本机已安装并登录 agy 命令行。`,
+	exitedStartClaude: (exit: string) =>
 		`agent 刚启动就退出了（${exit}）。下方是最后的输出。请检查启动命令和参数；Claude 适配器首次启动需要网络和 Node.js 22 或更新版本。`,
+	exitedStart: (exit: string) => `agent 刚启动就退出了（${exit}）。下方是最后的输出。请检查启动命令和参数。`,
 	exitedTurn: (exit: string) => `agent 中途退出了（${exit}）。下一条消息会重新启动；支持恢复会话时会接着聊。`,
 	failure: (message: string) => `助手遇到错误：${message}`,
 	expired: '这份快照已不再保留。',
@@ -637,8 +643,8 @@ const reportTranslations: Record<string, string> = {
 	'Next node {0}: {1}, {2} chars': '接下来的节点{0}：{1}，{2} 字',
 	'{0} · outline position': '{0} · 大纲定位',
 	'{0} · assistant': '{0} · 助手',
-	'The assistant runs through Claude Code on this machine; when signed in with a subscription, the cost is a reference value converted at API prices, not an actual charge.':
-		'助手走本机的 Claude Code；用订阅登录时，金额是按 API 价格折算的参考值，不是实际扣费。',
+	'The assistant runs through a local agent (Google Antigravity, Claude Code, or custom ACP) on desktop or your configured API key on mobile; when signed in with a subscription, any reported cost is a reference value converted at API prices, not an actual charge.':
+		'桌面端助手走本机 Agent（Google Antigravity、Claude Code 或自定义 ACP），移动端走所配 API key；用订阅登录时，金额是按 API 价格折算的参考值，不是实际扣费。',
 	'Pause at the end of a line in a chapter file, or press Alt+\\ in any Markdown or plain-text file, then open this again.':
 		'还没有发过续写请求。',
 	"Daily limit: {0} (counts continuation and outline position only, excluding assistant estimates). Once today's estimated cost reaches it, automatic requests stop until tomorrow; Alt+\\ still works.":

@@ -65,6 +65,7 @@ const SUBTITLES: Partial<Record<SettingKey, string>> = {
 	'editor.autoPair': zh.settingSubtitles.autoPair,
 	'editor.centerLine': zh.settingSubtitles.centerLine,
 	'editor.dayStartHour': zh.settingSubtitles.dayStartHour,
+	'assistant.agyCustomizations': zh.settingSubtitles.agyCustomizations,
 };
 
 const CATEGORIES: { id: SettingsCategoryId; icon: string; color: string; title: string }[] = [
@@ -177,19 +178,20 @@ export function SettingsWindow({ onClose }: { onClose?: () => void } = {}) {
 	const [settings, update] = useState<Settings>();
 	const [category, setCategory] = useState<SettingsCategoryId>('editor');
 	const [info, setInfo] = useState<AppInfo>();
-	const [hasKey, setHasKey] = useState(false);
+	const [providerKeys, setProviderKeys] = useState<Partial<Record<ProviderId, boolean>>>({});
 	const [editingJson, setEditingJson] = useState<SettingKey>();
-	const [editingKey, setEditingKey] = useState(false);
+	const [editingKeyTarget, setEditingKeyTarget] = useState<'continuation' | 'assistant'>();
 	const [value, setValue] = useState('');
 	const [error, setError] = useState('');
 	const [pending, setPending] = useState(false);
 	const [customFontOpen, setCustomFontOpen] = useState(false);
 	const customFontRef = useRef<HTMLInputElement>(null);
+	const paneRef = useRef<HTMLElement>(null);
 	const fontOptions = useMemo(() => availableFontOptions(), []);
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
 	const hasSubDialogRef = useRef(false);
-	hasSubDialogRef.current = Boolean(editingJson || editingKey);
+	hasSubDialogRef.current = Boolean(editingJson || editingKeyTarget);
 
 	useEffect(() => {
 		void window.novel.settings.get().then(update);
@@ -238,34 +240,59 @@ export function SettingsWindow({ onClose }: { onClose?: () => void } = {}) {
 		}
 	}, [settings?.['appearance.theme']]);
 
+	useEffect(() => {
+		if (paneRef.current) {
+			paneRef.current.scrollTop = 0;
+		}
+	}, [category]);
+
 	const provider = settings?.provider as ProviderId | undefined;
+	const assistantProvider: ProviderId | undefined =
+		settings && provider ? (settings['assistant.apiProvider'] === 'follow' ? provider : settings['assistant.apiProvider']) : undefined;
 	useEffect(() => {
 		let active = true;
+		const targets = new Set<ProviderId>();
 		if (provider) {
-			void window.novel.secrets.has(provider).then((has) => {
+			targets.add(provider);
+		}
+		if (isIos && assistantProvider) {
+			targets.add(assistantProvider);
+		}
+		if (targets.size) {
+			void Promise.all([...targets].map(async (pid) => [pid, await window.novel.secrets.has(pid)] as const)).then((entries) => {
 				if (active) {
-					setHasKey(has);
+					setProviderKeys((prev) => {
+						const next = { ...prev };
+						for (const [pid, has] of entries) {
+							next[pid] = has;
+						}
+						return next;
+					});
 				}
 			});
 		}
 		return () => {
 			active = false;
 		};
-	}, [provider]);
+	}, [provider, assistantProvider, isIos]);
 
-	if (!settings || !provider) {
+	if (!settings || !provider || !assistantProvider) {
 		return null;
 	}
 
 	const label = (key: SettingKey) => zh.settingLabels[key as keyof typeof zh.settingLabels];
 	const closeDialog = () => {
 		setEditingJson(undefined);
-		setEditingKey(false);
+		setEditingKeyTarget(undefined);
 		setValue('');
 		setError('');
 	};
 	const set = <K extends SettingKey>(key: K, nextValue: Settings[K]) => {
 		setError('');
+		if (key === 'provider' || key === 'assistant.apiProvider') {
+			setEditingKeyTarget(undefined);
+			setValue('');
+		}
 		void window.novel.settings.set(key, nextValue).catch((err) => setError(errorMessage(err)));
 	};
 
@@ -284,14 +311,15 @@ export function SettingsWindow({ onClose }: { onClose?: () => void } = {}) {
 		}
 	};
 
-	const commitApiKey = async () => {
+	const commitApiKey = async (targetProvider: ProviderId) => {
 		if (pending) {
 			return;
 		}
 		setPending(true);
 		try {
-			await window.novel.secrets.set(provider, value);
-			setHasKey(Boolean(value));
+			await window.novel.secrets.set(targetProvider, value);
+			const has = await window.novel.secrets.has(targetProvider);
+			setProviderKeys((prev) => ({ ...prev, [targetProvider]: has }));
 			closeDialog();
 		} catch (err) {
 			setError(errorMessage(err));
@@ -446,6 +474,7 @@ export function SettingsWindow({ onClose }: { onClose?: () => void } = {}) {
 								...Object.keys(PROVIDERS).map((pid) => ({ value: pid, title: zh.providers[pid as ProviderId] })),
 							]
 						: [
+								{ value: 'agy', title: 'Google Antigravity (agy)' },
 								{ value: 'claude', title: 'Claude Code' },
 								{ value: 'custom', title: zh.settingLabels['assistant.command'] },
 							];
@@ -540,7 +569,7 @@ export function SettingsWindow({ onClose }: { onClose?: () => void } = {}) {
 						className="settings-action-btn"
 						aria-label={title}
 						onClick={() => {
-							setEditingKey(false);
+							setEditingKeyTarget(undefined);
 							setEditingJson(key);
 							setValue(JSON.stringify(current, null, 2));
 							setError('');
@@ -571,6 +600,82 @@ export function SettingsWindow({ onClose }: { onClose?: () => void } = {}) {
 					placeholder={placeholder}
 					commit={(next) => set(key, next as Settings[typeof key])}
 				/>
+			</div>
+		);
+	};
+
+	const renderApiKeyRow = (target: 'continuation' | 'assistant', targetProvider: ProviderId) => {
+		const editing = editingKeyTarget === target;
+		const has = Boolean(providerKeys[targetProvider]);
+		return (
+			<div className="settings-item">
+				<label htmlFor={editing ? 'setting-api-key-input' : 'setting-api-key-btn'} className="settings-label">
+					<span>{zh.apiKey}</span>
+					{target === 'assistant' && settings['assistant.apiProvider'] === 'follow' ? (
+						<span className="settings-sub">{zh.providers[targetProvider]}</span>
+					) : null}
+				</label>
+				{editing ? (
+					<div className="inline-setting">
+						<input
+							id="setting-api-key-input"
+							autoFocus
+							aria-label={zh.apiKey}
+							type="password"
+							autoComplete="off"
+							value={value}
+							disabled={pending}
+							onChange={(event) => setValue(event.target.value)}
+							onKeyDown={(event) => {
+								if (event.nativeEvent.isComposing) {
+									return;
+								}
+								if (event.key === 'Enter') {
+									event.preventDefault();
+									void commitApiKey(targetProvider);
+								} else if (event.key === 'Escape') {
+									closeDialog();
+								}
+							}}
+						/>
+						<button type="button" disabled={pending} onClick={() => void commitApiKey(targetProvider)}>
+							{zh.confirm}
+						</button>
+						<button type="button" disabled={pending} onClick={closeDialog}>
+							{zh.cancel}
+						</button>
+					</div>
+				) : (
+					<span className="key-controls">
+						<span>{has ? zh.keySet : zh.keyUnset}</span>
+						<button
+							id="setting-api-key-btn"
+							type="button"
+							aria-label={`${zh.apiKey} ${has ? zh.replaceKey : zh.setKey}`}
+							onClick={() => {
+								setEditingJson(undefined);
+								setEditingKeyTarget(target);
+								setValue('');
+								setError('');
+							}}
+						>
+							{has ? zh.replaceKey : zh.setKey}
+						</button>
+						{has ? (
+							<button
+								type="button"
+								onClick={() =>
+									void window.novel.secrets
+										.clear(targetProvider)
+										.then(() => setProviderKeys((prev) => ({ ...prev, [targetProvider]: false })))
+										.catch((err) => setError(errorMessage(err)))
+								}
+							>
+								{zh.clear}
+							</button>
+						) : null}
+					</span>
+				)}
 			</div>
 		);
 	};
@@ -617,7 +722,13 @@ export function SettingsWindow({ onClose }: { onClose?: () => void } = {}) {
 					);
 				})}
 			</aside>
-			<main className="settings-pane" role="tabpanel" id={`settings-pane-${category}`} aria-labelledby={`settings-tab-${category}`}>
+			<main
+				ref={paneRef}
+				className="settings-pane"
+				role="tabpanel"
+				id={`settings-pane-${category}`}
+				aria-labelledby={`settings-tab-${category}`}
+			>
 				<div className="settings-pane-inner">
 					{onClose ? (
 						<div className="settings-pane-header">
@@ -636,74 +747,11 @@ export function SettingsWindow({ onClose }: { onClose?: () => void } = {}) {
 							<h2 className="settings-group-title">{group.name}</h2>
 							<div className="settings-group">
 								{group.keys.map((key) => renderRow(key))}
-								{category === 'continuation' && group.name === zh.settingsGroups.model ? (
-									<div className="settings-item">
-										<label htmlFor={editingKey ? 'setting-api-key-input' : 'setting-api-key-btn'} className="settings-label">
-											<span>{zh.apiKey}</span>
-										</label>
-										{editingKey ? (
-											<div className="inline-setting">
-												<input
-													id="setting-api-key-input"
-													autoFocus
-													aria-label={zh.apiKey}
-													type="password"
-													autoComplete="off"
-													value={value}
-													disabled={pending}
-													onChange={(event) => setValue(event.target.value)}
-													onKeyDown={(event) => {
-														if (event.nativeEvent.isComposing) {
-															return;
-														}
-														if (event.key === 'Enter') {
-															event.preventDefault();
-															void commitApiKey();
-														} else if (event.key === 'Escape') {
-															closeDialog();
-														}
-													}}
-												/>
-												<button type="button" disabled={pending} onClick={() => void commitApiKey()}>
-													{zh.confirm}
-												</button>
-												<button type="button" disabled={pending} onClick={closeDialog}>
-													{zh.cancel}
-												</button>
-											</div>
-										) : (
-											<span className="key-controls">
-												<span>{hasKey ? zh.keySet : zh.keyUnset}</span>
-												<button
-													id="setting-api-key-btn"
-													type="button"
-													aria-label={`${zh.apiKey} ${hasKey ? zh.replaceKey : zh.setKey}`}
-													onClick={() => {
-														setEditingJson(undefined);
-														setEditingKey(true);
-														setValue('');
-														setError('');
-													}}
-												>
-													{hasKey ? zh.replaceKey : zh.setKey}
-												</button>
-												{hasKey ? (
-													<button
-														type="button"
-														onClick={() =>
-															void window.novel.secrets
-																.clear(provider)
-																.then(() => setHasKey(false))
-																.catch((err) => setError(errorMessage(err)))
-														}
-													>
-														{zh.clear}
-													</button>
-												) : null}
-											</span>
-										)}
-									</div>
-								) : null}
+								{category === 'continuation' && group.name === zh.settingsGroups.model
+									? renderApiKeyRow('continuation', provider)
+									: isIos && category === 'assistant' && group.name === zh.settingsGroups.model
+										? renderApiKeyRow('assistant', assistantProvider)
+										: null}
 							</div>
 						</section>
 					))}

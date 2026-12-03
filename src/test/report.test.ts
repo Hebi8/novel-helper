@@ -195,7 +195,11 @@ describe('renderUsage', () => {
 		const zhReport = renderUsage(ledger, now, info, translateReport);
 		assert.match(zhReport, /\| Fable 5\.2 · 助手 \| 1 \|/);
 		assert.match(zhReport, /\| 合计 \| 3 \|/);
-		assert.ok(zhReport.includes('助手走本机的 Claude Code；用订阅登录时，金额是按 API 价格折算的参考值，不是实际扣费。'));
+		assert.ok(
+			zhReport.includes(
+				'桌面端助手走本机 Agent（Google Antigravity、Claude Code 或自定义 ACP），移动端走所配 API key；用订阅登录时，金额是按 API 价格折算的参考值，不是实际扣费。',
+			),
+		);
 	});
 
 	test('nothing yet; a model without a price; a daily limit', () => {

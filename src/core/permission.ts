@@ -8,6 +8,12 @@ import { SNAPSHOT_DIR } from './snapshot';
 
 /** The extension's folder in a story folder. */
 const OWN_FOLDER = '.novel-helper';
+/** Root-level workspace instruction files that local coding agents auto-load. */
+const AGENT_INSTRUCTION_FILES = new Set(['gemini.md', 'agents.md', 'claude.md']);
+
+export function isAgentInstructionFile(relParts: readonly string[]): boolean {
+	return relParts.length === 1 && AGENT_INSTRUCTION_FILES.has(relParts[0].toLowerCase());
+}
 
 function splitAbsolute(input: string): { root: string; parts: string[] } | undefined {
 	const isWindows = /^[A-Za-z]:[\\/]/.test(input) || /^\\\\/.test(input);
@@ -67,7 +73,11 @@ export function locate(story: string, file: string): Exclude<Where, 'unkept'> {
 			return 'outside';
 		}
 	}
-	const folders = target.parts.slice(base.parts.length, -1);
+	const relParts = target.parts.slice(base.parts.length);
+	if (isAgentInstructionFile(relParts)) {
+		return 'hidden';
+	}
+	const folders = relParts.slice(0, -1);
 	const own = folders[0] === OWN_FOLDER && folders.slice(0, 2).join('/') !== SNAPSHOT_DIR;
 	return folders.slice(own ? 1 : 0).some((folder) => folder.startsWith('.')) ? 'hidden' : 'inside';
 }

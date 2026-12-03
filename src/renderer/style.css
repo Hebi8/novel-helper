@@ -521,7 +521,7 @@ select:focus-visible {
 }
 .settings-sub {
 	display: block;
-	color: var(--faint);
+	color: var(--soft);
 	font-size: 11.5px;
 	margin-top: 1px;
 }
@@ -603,11 +603,11 @@ select:focus-visible {
 	padding: 3px 8px;
 	font-size: 12.5px;
 	color: var(--ink);
-	max-width: 180px;
+	max-width: 220px;
 }
 .settings-text-input {
-	width: 168px;
-	max-width: 55%;
+	width: 220px;
+	max-width: 68%;
 	background: var(--paper);
 	border: 1px solid var(--line);
 	border-radius: 6px;

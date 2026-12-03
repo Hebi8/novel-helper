@@ -308,7 +308,7 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 				[`${bookRoot}/大纲/第一卷 雾港.md`]: '# 第一卷 雾港\n\n## 来信\n\n收到来信。\n\n## 灯塔\n\n在灯塔门前遇到陆青。\n',
 			},
 			appData: {
-				'settings.json': JSON.stringify({ enabled: true, trigger: 'manual', provider: 'anthropic' }),
+				'settings.json': JSON.stringify({ enabled: true, trigger: 'manual', provider: 'anthropic', 'assistant.apiProvider': 'follow' }),
 			},
 			onHttpStream: async (input, emit, signal) => {
 				// Simulate native Swift URLSession injecting x-api-key from Keychain when provider === 'anthropic'.
@@ -381,6 +381,9 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 		const initialText = '# 第1章 来信\n\n信封没有邮戳。\n';
 		const bridge = createMemoryIosBridge({
 			secrets: { anthropic: 'sk-snap-test' },
+			appData: {
+				'settings.json': JSON.stringify({ 'assistant.apiProvider': 'anthropic' }),
+			},
 			files: {
 				[`${bookRoot}/.novel-helper/project.json`]: JSON.stringify({
 					version: 1,
@@ -854,6 +857,61 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 			assert.ok(externalUpdates.some((u) => u.includes('正文/第1章.md') && u.includes('外置同步更新')));
 		} finally {
 			await runtimeNew.dispose();
+		}
+	});
+
+	test('defaults mobile assistant to Gemini independently of continuation provider and refreshes options on secrets.set and secrets.clear', async () => {
+		const bookRoot = '/iCloud/Documents/雾港';
+		const ch1 = '正文/第1章.md';
+		const bridge = createMemoryIosBridge({
+			secrets: { anthropic: 'sk-ant-only' },
+			files: {
+				[`${bookRoot}/.novel-helper/project.json`]: JSON.stringify({ version: 1, title: '雾港', language: 'zh' }),
+				[`${bookRoot}/${ch1}`]: '# 第1章\n\n雾起。\n',
+			},
+		});
+		const runtime = await createMobileRuntime(bridge);
+		try {
+			const { api } = runtime;
+			const settings = await api.settings.get();
+			assert.equal(settings.provider, 'anthropic');
+			assert.equal(settings['assistant.apiProvider'], 'gemini');
+
+			await api.tabs.openBook(bookRoot);
+			const optionEvents: string[][] = [];
+			const off = api.assistant.onChanged((event) => {
+				if (event.type === 'options') {
+					const modelOpt = event.options.find((opt) => opt.category === 'model');
+					if (modelOpt) {
+						optionEvents.push(modelOpt.values.map((v) => v.value));
+					}
+				}
+			});
+
+			const before = await api.assistant.state();
+			const beforeModels = before.options.find((opt) => opt.category === 'model')!;
+			assert.equal(beforeModels.value, 'gemini:gemini-3.5-flash-lite');
+			assert.deepEqual(
+				beforeModels.values.map((v) => v.value),
+				['gemini:gemini-3.5-flash-lite', 'anthropic:claude-haiku-5-5'],
+			);
+
+			// Setting a new provider key (deepseek) immediately refreshes open tab assistant options.
+			await api.secrets.set('deepseek', 'sk-ds-new');
+			assert.ok(optionEvents.some((vals) => vals.includes('deepseek:deepseek-flash')));
+			let afterSet = await api.assistant.state();
+			assert.ok(afterSet.options.find((opt) => opt.category === 'model')?.values.some((v) => v.value === 'deepseek:deepseek-flash'));
+
+			// Clearing the key immediately removes it from open tab assistant options.
+			await api.secrets.clear('deepseek');
+			afterSet = await api.assistant.state();
+			assert.equal(
+				afterSet.options.find((opt) => opt.category === 'model')?.values.some((v) => v.value === 'deepseek:deepseek-flash'),
+				false,
+			);
+			off();
+		} finally {
+			await runtime.dispose();
 		}
 	});
 });

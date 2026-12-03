@@ -305,7 +305,7 @@ export function renderUsage(ledger: Ledger, now: Date, info: UsageInfo, t: Trans
 	out.push(`- ${t('Token counts are what the provider reported for each request, cancelled ones included. Requests the provider refused are not counted.')}`);
 	out.push(`- ${t('Cost is tokens times the prices below. It is an estimate: the provider\'s bill is what counts.')}`);
 	out.push(
-		`- ${t('The assistant runs through Claude Code on this machine; when signed in with a subscription, the cost is a reference value converted at API prices, not an actual charge.')}`,
+		`- ${t('The assistant runs through a local agent (Google Antigravity, Claude Code, or custom ACP) on desktop or your configured API key on mobile; when signed in with a subscription, any reported cost is a reference value converted at API prices, not an actual charge.')}`,
 	);
 	out.push(`- ${info.rates ? t('{0}: {1}.', info.current, prices(info.rates, t)) : t('{0}: no known price, so no cost is counted. Set `novelHelper.usage.prices` to add one.', info.current)}`);
 	out.push(

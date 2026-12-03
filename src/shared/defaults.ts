@@ -34,10 +34,11 @@ export const defaults = {
 	extraRequestBody: {},
 	'usage.prices': {},
 	'usage.dailyLimitUsd': 0,
-	'assistant.agent': 'claude',
+	'assistant.agent': 'agy',
+	'assistant.agyCustomizations': false,
 	'assistant.command': '',
 	'assistant.args': [] as string[],
-	'assistant.apiProvider': 'follow' as AssistantApiProvider,
+	'assistant.apiProvider': 'gemini' as AssistantApiProvider,
 	'assistant.apiModel': '',
 	'assistant.snapshots.keep': 50,
 	'snapshots.intervalMinutes': 10,
@@ -111,9 +112,17 @@ export function completionSettingsKey(settings: Settings): string {
 export function assistantSettingsKey(settings: Settings): string {
 	return JSON.stringify([
 		settings['assistant.agent'],
+		settings['assistant.agyCustomizations'],
 		settings['assistant.command'],
 		settings['assistant.args'],
 		settings['assistant.apiProvider'],
 		settings['assistant.apiModel'],
+		settings.provider,
+		settings['gemini.model'],
+		settings['anthropic.model'],
+		settings['openai.model'],
+		settings['deepseek.model'],
+		settings['openaiCompatible.model'],
+		settings['openaiCompatible.baseUrl'],
 	]);
 }

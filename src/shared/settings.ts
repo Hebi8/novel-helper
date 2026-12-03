@@ -135,7 +135,7 @@ export const settingGroups: { name: string; category: SettingsCategoryId; keys: 
 	{
 		name: zh.settingsGroups.agent,
 		category: 'assistant',
-		keys: ['assistant.agent', 'assistant.command', 'assistant.args'],
+		keys: ['assistant.agent', 'assistant.agyCustomizations', 'assistant.command', 'assistant.args'],
 	},
 	{
 		name: zh.settingsGroups.snapshots,

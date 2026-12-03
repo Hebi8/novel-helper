@@ -2,7 +2,18 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { mkdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { AgentClient, AgentFailure, agentCommand, type AgentCommand, type AgentHandlers, type SessionConfigOption } from '../../acp/client';
+import {
+	AgentClient,
+	AgentFailure,
+	agentCommand,
+	DEFAULT_AGY_MODEL,
+	resolveAgentPreset,
+	resolveAgyBinary,
+	type AgentCommand,
+	type AgentHandlers,
+	type AgentPreset,
+	type SessionConfigOption,
+} from '../../acp/client';
 import { whereIs } from '../../acp/places';
 import { editorContextBlock, revertNote, workspaceBrief, type EditorContext } from '../../core/assistantBrief';
 import { allowOnce, decide, pathsOf } from '../../core/permission';
@@ -121,6 +132,17 @@ export interface AssistantOptions {
 	syncAssistantOptions?(agent: string, options: AssistantOption[]): void;
 	names(): Promise<StoryNames>;
 	environment?(): Promise<void>;
+	resolveAgy?(): string | undefined;
+}
+
+interface AgentTarget {
+	preset: AgentPreset;
+	/** Logical identity for session persistence and stored options ('agy' for Antigravity; command JSON for Claude/custom). */
+	agentKey: string;
+	/** Settings-derived process launch signature (changes when agyCustomizations or command/args change, independent of PATH). */
+	launchKey: string;
+	command: AgentCommand;
+	agyCustomizations: boolean;
 }
 
 const categories: AssistantOptionCategory[] = ['model', 'thought_level'];
@@ -146,7 +168,8 @@ export class AssistantService {
 	private transcript = new Transcript();
 	private session?: Saved['session'];
 	private client?: AgentClient;
-	private clientAgent?: string;
+	private clientAgentKey?: string;
+	private clientLaunchKey?: string;
 	private briefPending = false;
 	private notes: string[] = [];
 	private busy = false;
@@ -157,9 +180,9 @@ export class AssistantService {
 	private resetting = false;
 	private starting?: AbortController;
 	private connecting?: {
-		agent: string;
+		launchKey: string;
 		controller: AbortController;
-		promise: Promise<{ client: AgentClient; names: StoryNames }>;
+		promise: Promise<{ client: AgentClient; names: StoryNames; agentKey: string; launchKey: string }>;
 	};
 	private probingTask?: Promise<boolean>;
 	private running?: Promise<unknown>;
@@ -238,8 +261,8 @@ export class AssistantService {
 		};
 	}
 	refreshOptions(): void {
-		const agent = this.currentAgent();
-		if (!this.busy && this.connecting && this.connecting.agent !== agent) {
+		const target = this.currentTarget();
+		if (!this.busy && this.connecting && this.connecting.launchKey !== target?.launchKey) {
 			this.connecting.controller.abort();
 		}
 		this.emitOptions();
@@ -275,34 +298,45 @@ export class AssistantService {
 			this.localAgentOptions.set(agent, { options: structuredClone(options), selected });
 		}
 	}
-	private currentCommand(): AgentCommand | undefined {
+	private agyGeminiDir(): string {
+		return join(this.options.userData, 'agy-gemini');
+	}
+	private currentTarget(): AgentTarget | undefined {
 		const settings = this.options.settings();
-		return agentCommand({
-			agent: settings['assistant.agent'],
+		const preset = resolveAgentPreset(settings['assistant.agent']);
+		const agyCustomizations = settings['assistant.agyCustomizations'];
+		const command = agentCommand({
+			agent: preset,
 			command: settings['assistant.command'],
 			args: settings['assistant.args'],
+			agyCustomizations,
+			agyGeminiDir: this.agyGeminiDir(),
+			// Defer actual agy binary lookup to connect() after prepareAgentEnvironment() loads login PATH.
+			...(preset === 'agy' && { agyBinary: 'agy' }),
 		});
+		if (!command) {
+			return undefined;
+		}
+		const launchKey = JSON.stringify(command);
+		const agentKey = preset === 'agy' ? 'agy' : launchKey;
+		return { preset, agentKey, launchKey, command, agyCustomizations };
 	}
-	private currentModelName(client: AgentClient): string {
+	private currentModelName(client: AgentClient, preset = resolveAgentPreset(this.options.settings()['assistant.agent'])): string {
 		const modelOption = extractOptions(client.configOptions).find((option) => option.category === 'model');
 		if (modelOption) {
 			return modelOption.values.find((entry) => entry.value === modelOption.value)?.name ?? modelOption.value;
 		}
-		return this.options.settings()['assistant.agent'] === 'custom' ? 'custom' : 'Claude Code';
-	}
-	private currentAgent(): string | undefined {
-		const command = this.currentCommand();
-		return command ? JSON.stringify(command) : undefined;
+		return preset === 'custom' ? 'custom' : preset === 'claude' ? 'Claude Code' : 'Google Antigravity';
 	}
 	private currentOptions(): AssistantOption[] {
-		const agent = this.currentAgent();
-		if (!agent) {
+		const target = this.currentTarget();
+		if (!target) {
 			return [];
 		}
-		if (this.client?.sessionId !== undefined && this.session?.agent === agent) {
+		if (this.client?.sessionId !== undefined && this.clientLaunchKey === target.launchKey && this.clientAgentKey === target.agentKey) {
 			return extractOptions(this.client.configOptions);
 		}
-		const stored = this.getStored(agent);
+		const stored = this.getStored(target.agentKey);
 		if (!stored) {
 			return [];
 		}
@@ -333,19 +367,20 @@ export class AssistantService {
 		}
 	}
 	private syncLiveOptions(): void {
-		if (!this.client || !this.session) {
+		if (!this.client || !this.clientAgentKey) {
 			return;
 		}
-		this.syncStoredOptions(this.session.agent, extractOptions(this.client.configOptions));
+		this.syncStoredOptions(this.clientAgentKey, extractOptions(this.client.configOptions));
 		this.emitOptions();
 	}
-	private async restoreStoredOptions(agent: string, client: AgentClient): Promise<void> {
+	private async restoreStoredOptions(agentKey: string, client: AgentClient, preset: AgentPreset): Promise<void> {
 		for (const category of categories) {
 			for (const option of extractOptions(client.configOptions)) {
 				if (option.category !== category) {
 					continue;
 				}
-				const wanted = this.getStored(agent)?.selected[option.id];
+				const saved = this.getStored(agentKey)?.selected[option.id];
+				const wanted = saved === undefined && preset === 'agy' && category === 'model' ? DEFAULT_AGY_MODEL : saved;
 				if (wanted !== undefined && option.values.some((entry) => entry.value === wanted) && option.value !== wanted) {
 					await client.setConfigOption(option.id, wanted);
 				}
@@ -357,32 +392,31 @@ export class AssistantService {
 		if (this.busy || this.disposed || this.resetting) {
 			return false;
 		}
-		const command = this.currentCommand();
-		if (!command) {
+		const target = this.currentTarget();
+		if (!target) {
 			return false;
 		}
-		const agent = JSON.stringify(command);
-		if (this.connecting?.agent === agent && this.probingTask) {
+		if (this.connecting?.launchKey === target.launchKey && this.probingTask) {
 			return this.probingTask;
 		}
 		if (
-			(this.client?.sessionId !== undefined && this.session?.agent === agent) ||
-			(this.getStored(agent)?.options.length ?? 0) > 0 ||
-			this.probedAgents.has(agent)
+			(this.client?.sessionId !== undefined && this.clientLaunchKey === target.launchKey) ||
+			(this.getStored(target.agentKey)?.options.length ?? 0) > 0 ||
+			this.probedAgents.has(target.launchKey)
 		) {
 			return false;
 		}
 		this.setProbing(true);
-		const { controller, promise } = this.connectShared(command);
+		const { controller, promise } = this.connectShared(target);
 		const task = promise
 			.then(
-				() => {
-					this.probedAgents.add(agent);
-					return (this.getStored(agent)?.options.length ?? 0) > 0;
+				({ agentKey, launchKey }) => {
+					this.probedAgents.add(launchKey);
+					return (this.getStored(agentKey)?.options.length ?? 0) > 0;
 				},
 				() => {
 					if (!controller.signal.aborted) {
-						this.probedAgents.add(agent);
+						this.probedAgents.add(target.launchKey);
 					}
 					return false;
 				},
@@ -404,21 +438,21 @@ export class AssistantService {
 			if (this.busy || this.disposed || this.resetting) {
 				return false;
 			}
-			const agent = this.currentAgent();
-			if (!agent) {
+			const target = this.currentTarget();
+			if (!target) {
 				return false;
 			}
 			const current = this.currentOptions().find((option) => option.id === id);
 			if (!current || !current.values.some((entry) => entry.value === value)) {
 				return false;
 			}
-			if (this.client?.sessionId !== undefined && this.session?.agent === agent) {
+			if (this.client?.sessionId !== undefined && this.clientLaunchKey === target.launchKey && this.clientAgentKey === target.agentKey) {
 				await this.client.setConfigOption(id, value);
 				const options = extractOptions(this.client.configOptions);
 				const actual = options.find((option) => option.id === id)?.value ?? value;
-				this.selectStored(agent, id, actual, options);
+				this.selectStored(target.agentKey, id, actual, options);
 			} else {
-				this.selectStored(agent, id, value);
+				this.selectStored(target.agentKey, id, value);
 			}
 			this.emitOptions();
 			return true;
@@ -588,21 +622,20 @@ export class AssistantService {
 	private hash(text: string): string {
 		return createHash('sha256').update(text).digest('hex');
 	}
-	private connectShared(command: AgentCommand): {
+	private connectShared(target: AgentTarget): {
 		controller: AbortController;
-		promise: Promise<{ client: AgentClient; names: StoryNames }>;
+		promise: Promise<{ client: AgentClient; names: StoryNames; agentKey: string; launchKey: string }>;
 	} {
-		const agent = JSON.stringify(command);
 		const previous = this.connecting;
 		if (previous) {
-			if (previous.agent === agent && !previous.controller.signal.aborted) {
+			if (previous.launchKey === target.launchKey && !previous.controller.signal.aborted) {
 				return { controller: previous.controller, promise: previous.promise };
 			}
 			previous.controller.abort();
 		}
 		const controller = new AbortController();
 		const entry = {
-			agent,
+			launchKey: target.launchKey,
 			controller,
 			promise: (async () => {
 				await previous?.promise.catch(() => undefined);
@@ -613,8 +646,8 @@ export class AssistantService {
 				if (controller.signal.aborted) {
 					throw new Error(m.denied);
 				}
-				const client = await this.connect(command, names, controller.signal);
-				return { client, names };
+				const client = await this.connect(target, names, controller.signal);
+				return { client, names, agentKey: target.agentKey, launchKey: target.launchKey };
 			})().finally(() => {
 				if (this.connecting === entry) {
 					this.connecting = undefined;
@@ -624,21 +657,13 @@ export class AssistantService {
 		this.connecting = entry;
 		return { controller, promise: entry.promise };
 	}
-	private async connect(command: AgentCommand, names: StoryNames, signal: AbortSignal): Promise<AgentClient> {
-		const agent = JSON.stringify(command);
-		if (this.session && this.session.agent !== agent) {
+	private async connect(target: AgentTarget, names: StoryNames, signal: AbortSignal): Promise<AgentClient> {
+		if (this.client && this.clientLaunchKey !== target.launchKey) {
 			const old = this.client;
 			this.client = undefined;
-			this.clientAgent = undefined;
-			this.session = undefined;
-			this.notes = [];
-			this.transcript = new Transcript();
-			this.changed();
-			await old?.stop();
-		} else if (this.client && this.clientAgent !== agent) {
-			const old = this.client;
-			this.client = undefined;
-			this.clientAgent = undefined;
+			this.clientAgentKey = undefined;
+			this.clientLaunchKey = undefined;
+			this.emitOptions();
 			await old.stop();
 		}
 		let client = this.client;
@@ -647,19 +672,31 @@ export class AssistantService {
 			if (signal.aborted) {
 				throw new Error(m.denied);
 			}
+			let activeCommand = target.command;
+			if (target.preset === 'agy') {
+				const resolved = (this.options.resolveAgy ?? resolveAgyBinary)();
+				if (!resolved) {
+					throw new AgentFailure('not-found', 'agy not found');
+				}
+				activeCommand = { ...target.command, command: resolved };
+				if (!target.agyCustomizations) {
+					await mkdir(this.agyGeminiDir(), { recursive: true });
+				}
+			}
 			let started: AgentClient | undefined;
 			started = await AgentClient.start(
-				command,
+				activeCommand,
 				this.options.root,
 				{
 					...this.handlers(),
 					closed: (failure) => {
 						if (started && this.client === started) {
 							this.client = undefined;
-							this.clientAgent = undefined;
+							this.clientAgentKey = undefined;
+							this.clientLaunchKey = undefined;
 							this.emitOptions();
 							if (!this.busy && !this.disposed) {
-								this.explain(failure, command, 'turn');
+								this.explain(failure, activeCommand, 'turn', target.preset);
 								void this.save().catch(() => {});
 							}
 						}
@@ -678,31 +715,29 @@ export class AssistantService {
 				if (signal.aborted) {
 					throw new Error(m.denied);
 				}
-				const previous = this.session?.id;
-				const previousCost = this.session?.cost ?? 0;
-				const { resumed, briefed } = await client.open(this.options.root, workspaceBrief(names), previous, previousCost);
+				const sameLogicalAgent = this.session?.agent === target.agentKey;
+				const previous = sameLogicalAgent ? this.session?.id : undefined;
+				const previousCost = sameLogicalAgent ? (this.session?.cost ?? 0) : 0;
+				const { briefed } = await client.open(this.options.root, workspaceBrief(names), previous, previousCost);
 				if (signal.aborted) {
 					throw new Error(m.denied);
 				}
-				await this.restoreStoredOptions(agent, client);
+				await this.restoreStoredOptions(target.agentKey, client, target.preset);
 				if (signal.aborted) {
 					throw new Error(m.denied);
 				}
 				this.client = client;
-				this.clientAgent = agent;
+				this.clientAgentKey = target.agentKey;
+				this.clientLaunchKey = target.launchKey;
 				this.briefPending = !briefed;
-				this.session = { agent, id: client.sessionId, ...(resumed && previousCost > 0 ? { cost: previousCost } : {}) };
-				this.probedAgents.add(agent);
-				this.syncStoredOptions(agent, extractOptions(client.configOptions));
+				this.probedAgents.add(target.launchKey);
+				this.syncStoredOptions(target.agentKey, extractOptions(client.configOptions));
 				this.emitOptions();
-				await this.save();
-				if (previous !== undefined && !resumed) {
-					this.notice('info', m.newConversation);
-				}
 			} catch (error) {
 				if (this.client === client) {
 					this.client = undefined;
-					this.clientAgent = undefined;
+					this.clientAgentKey = undefined;
+					this.clientLaunchKey = undefined;
 				}
 				await client.stop();
 				throw error;
@@ -712,22 +747,30 @@ export class AssistantService {
 		}
 		return client;
 	}
-	private explain(error: unknown, command: AgentCommand, during: 'start' | 'turn'): void {
+	private explain(
+		error: unknown,
+		command: AgentCommand,
+		during: 'start' | 'turn',
+		preset = resolveAgentPreset(this.options.settings()['assistant.agent']),
+	): void {
 		if (!(error instanceof AgentFailure)) {
 			this.notice('error', m.failure(error instanceof Error ? error.message : String(error)));
 			return;
 		}
-		const preset = this.options.settings()['assistant.agent'] !== 'custom';
 		switch (error.kind) {
 			case 'not-found':
-				this.notice('error', preset ? m.npxMissing : m.commandMissing(command.command));
+				this.notice('error', preset === 'agy' ? m.agyMissing : preset === 'claude' ? m.npxMissing : m.commandMissing(command.command));
 				break;
 			case 'auth':
-				this.notice('error', preset ? m.authClaude : m.authCustom, error.detail);
+				this.notice('error', preset === 'agy' ? m.authAgy : preset === 'claude' ? m.authClaude : m.authCustom, error.detail);
 				break;
-			case 'exited':
-				this.notice('error', (during === 'start' ? m.exitedStart : m.exitedTurn)(error.exit ?? error.message), error.detail);
+			case 'exited': {
+				const exit = error.exit ?? error.message;
+				const startMessage =
+					preset === 'claude' ? m.exitedStartClaude(exit) : preset === 'agy' ? m.exitedStartAgy(exit) : m.exitedStart(exit);
+				this.notice('error', during === 'start' ? startMessage : m.exitedTurn(exit), error.detail);
 				break;
+			}
 			default:
 				this.notice('error', m.failure(error.message), error.detail);
 		}
@@ -747,24 +790,24 @@ export class AssistantService {
 	private async run(text: string, context: Partial<EditorContext>): Promise<boolean> {
 		await this.configuring;
 		this.stopped = false;
-		const settings = this.options.settings();
-		const command = this.currentCommand();
-		if (!command) {
+		const target = this.currentTarget();
+		if (!target) {
 			this.notice('error', m.noCommand);
 			return false;
 		}
-		const sameAgent = this.client && this.clientAgent === JSON.stringify(command);
-		this.setStatus(sameAgent ? m.working : settings['assistant.agent'] === 'custom' ? m.starting : m.firstStart);
-		const connection = this.connectShared(command);
+		const sameClient = Boolean(this.client && this.clientLaunchKey === target.launchKey);
+		this.setStatus(sameClient ? m.working : target.preset === 'claude' ? m.firstStart : m.starting);
+		const connection = this.connectShared(target);
 		this.starting = connection.controller;
 		const signal = connection.controller.signal;
 		let client: AgentClient;
 		let names: StoryNames;
+		let agentKey: string;
 		try {
-			({ client, names } = await connection.promise);
+			({ client, names, agentKey } = await connection.promise);
 		} catch (error) {
 			if (!signal.aborted) {
-				this.explain(error, command, 'start');
+				this.explain(error, target.command, 'start', target.preset);
 			}
 			return false;
 		} finally {
@@ -778,6 +821,23 @@ export class AssistantService {
 		);
 		if (!record) {
 			return false;
+		}
+		if (this.session && this.session.agent !== agentKey) {
+			this.session = undefined;
+			this.notes = [];
+			this.transcript = new Transcript();
+			this.changed();
+		}
+		const previousId = this.session?.id;
+		const previousCost = this.session?.cost ?? 0;
+		const resumed = previousId !== undefined && previousId === client.sessionId;
+		this.session = {
+			agent: agentKey,
+			id: client.sessionId,
+			...(resumed && previousCost > 0 ? { cost: previousCost } : {}),
+		};
+		if (previousId !== undefined && !resumed) {
+			this.notice('info', m.newConversation);
 		}
 		const root = await realpath(this.options.root);
 		this.seenFiles = new Map(Object.entries(record.files).map(([path, hash]) => [resolve(root, path), hash]));
@@ -812,7 +872,7 @@ export class AssistantService {
 			if (this.disposed) {
 				stop = 'cancelled';
 			} else {
-				this.explain(error, command, 'turn');
+				this.explain(error, target.command, 'turn', target.preset);
 			}
 		}
 		for (const settle of this.asks.values()) {
@@ -831,7 +891,7 @@ export class AssistantService {
 			if (settled.usage || settled.cost !== undefined) {
 				try {
 					await this.options.usage?.add(
-						assistantUsageKey(this.currentModelName(client)),
+						assistantUsageKey(this.currentModelName(client, target.preset)),
 						settled.usage ?? { input: 0, output: 0 },
 						settled.cost,
 					);
@@ -851,7 +911,8 @@ export class AssistantService {
 			this.starting.abort();
 			void this.client?.stop();
 			this.client = undefined;
-			this.clientAgent = undefined;
+			this.clientAgentKey = undefined;
+			this.clientLaunchKey = undefined;
 			this.emitOptions();
 		} else if (this.busy) {
 			void this.client?.cancel();
@@ -904,7 +965,8 @@ export class AssistantService {
 		this.connecting?.controller.abort();
 		const old = this.client;
 		this.client = undefined;
-		this.clientAgent = undefined;
+		this.clientAgentKey = undefined;
+		this.clientLaunchKey = undefined;
 		await old?.stop();
 		await this.probingTask;
 		await this.running;

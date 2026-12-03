@@ -6,7 +6,16 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, describe, test } from 'node:test';
-import { agentCommand, AgentClient, AgentFailure, type AgentHandlers, CLAUDE_ADAPTER, type RequestPermissionRequest, type SessionUpdate } from '../acp/client';
+import {
+	agentCommand,
+	AgentClient,
+	AgentFailure,
+	type AgentHandlers,
+	CLAUDE_ADAPTER,
+	resolveAgyBinary,
+	type RequestPermissionRequest,
+	type SessionUpdate,
+} from '../acp/client';
 
 export const FAKE_AGENT = path.join(__dirname, 'fakeAgent.js');
 const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'novel-helper-acp-'));
@@ -73,7 +82,122 @@ async function start(handlers: AgentHandlers, ...flags: string[]): Promise<Agent
 }
 
 describe('which agent is started', () => {
-	test('the preset runs a fixed version of the Claude adapter through npx; a custom agent needs a command', () => {
+	test('resolveAgyBinary skips Antigravity.app IDE launcher symlinks, checks PATH and fallback dirs, and returns undefined when absent', () => {
+		const ideLink = '/Users/alice/.antigravity/antigravity/bin/agy';
+		const ideTarget = '/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity';
+		const localBin = '/Users/alice/.local/bin/agy';
+		const geminiCliBin = '/Users/alice/.gemini/antigravity-cli/bin/agy';
+
+		// Skips IDE launcher earlier in PATH and finds ~/.local/bin/agy via fallback even when PATH omits ~/.local/bin.
+		assert.equal(
+			resolveAgyBinary({
+				platform: 'darwin',
+				homeDir: '/Users/alice',
+				envPath: '/Users/alice/.antigravity/antigravity/bin:/usr/bin',
+				exists: (p) => p === ideLink || p === localBin,
+				realpath: (p) => (p === ideLink ? ideTarget : p),
+			}),
+			localBin,
+		);
+
+		// Falls back to ~/.gemini/antigravity-cli/bin/agy when ~/.local/bin/agy is absent.
+		assert.equal(
+			resolveAgyBinary({
+				platform: 'darwin',
+				homeDir: '/Users/alice',
+				envPath: '/usr/bin',
+				exists: (p) => p === geminiCliBin,
+				realpath: (p) => p,
+			}),
+			geminiCliBin,
+		);
+
+		// Returns undefined when only the IDE launcher exists or nothing exists, so callers never spawn Antigravity.app.
+		assert.equal(
+			resolveAgyBinary({
+				platform: 'darwin',
+				homeDir: '/Users/alice',
+				envPath: '/Users/alice/.antigravity/antigravity/bin:/usr/bin',
+				exists: (p) => p === ideLink,
+				realpath: (p) => (p === ideLink ? ideTarget : p),
+			}),
+			undefined,
+		);
+		assert.equal(
+			resolveAgyBinary({
+				platform: 'darwin',
+				homeDir: '/Users/alice',
+				envPath: '/usr/bin',
+				exists: () => false,
+				realpath: (p) => p,
+			}),
+			undefined,
+		);
+
+		// On Windows, searches agy.exe / agy.cmd / agy with semicolon PATH delimiter.
+		assert.equal(
+			resolveAgyBinary({
+				platform: 'win32',
+				homeDir: 'C:\\Users\\alice',
+				envPath: '"C:\\Program Files\\Agy";C:\\Windows\\System32',
+				exists: (p) => p === 'C:\\Program Files\\Agy\\agy.exe',
+				realpath: (p) => p,
+			}),
+			'C:\\Program Files\\Agy\\agy.exe',
+		);
+	});
+
+	test('agy, claude and custom presets build the expected ACP commands and mark unresolved agy as notFound', async () => {
+		assert.deepEqual(
+			agentCommand({
+				agent: 'agy',
+				command: 'ignored',
+				args: ['x'],
+				agyCustomizations: false,
+				agyGeminiDir: '/data/agy-gemini',
+				agyBinary: '/Users/alice/.local/bin/agy',
+			}),
+			{
+				command: '/Users/alice/.local/bin/agy',
+				args: ['acp', '--gemini-dir', '/data/agy-gemini', '--include-default-customizations=false'],
+				mode: 'default',
+			},
+		);
+		assert.deepEqual(
+			agentCommand({
+				agent: 'agy',
+				command: 'ignored',
+				args: ['x'],
+				agyCustomizations: true,
+				agyGeminiDir: '/data/agy-gemini',
+				agyBinary: '/Users/alice/.local/bin/agy',
+			}),
+			{
+				command: '/Users/alice/.local/bin/agy',
+				args: ['acp'],
+				mode: 'default',
+			},
+		);
+		const missingAgy = agentCommand({
+			agent: 'agy',
+			command: 'ignored',
+			args: [],
+			agyCustomizations: false,
+			agyGeminiDir: '/data/agy-gemini',
+			resolveAgy: () => undefined,
+		});
+		assert.deepEqual(missingAgy, {
+			command: 'agy',
+			args: ['acp', '--gemini-dir', '/data/agy-gemini', '--include-default-customizations=false'],
+			mode: 'default',
+			notFound: true,
+		});
+		// AgentClient.start rejects immediately with not-found without spawning when notFound is set, even if command exists.
+		const handlers = seen();
+		const error = await failure(AgentClient.start({ command: process.execPath, args: [FAKE_AGENT], notFound: true }, cwd, handlers));
+		assert.equal(error.kind, 'not-found');
+		assert.equal(handlers.closed_.length, 1);
+
 		assert.deepEqual(agentCommand({ agent: 'claude', command: 'ignored', args: ['x'] }), { command: 'npx', args: ['-y', CLAUDE_ADAPTER], mode: 'default' });
 		assert.match(CLAUDE_ADAPTER, /@\d+\.\d+\.\d+$/);
 		assert.deepEqual(agentCommand({ agent: 'custom', command: ' gemini ', args: ['--acp'] }), { command: 'gemini', args: ['--acp'] });

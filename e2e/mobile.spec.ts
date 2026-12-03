@@ -218,24 +218,49 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(page.locator('.report-view:visible h1')).toHaveText('上次发给模型的内容');
 		await page.locator('.tabs [role="tab"]', { hasText: '第2章 灯塔' }).click();
 
-		// Settings modal: Assistant shows Single-API `服务商` + `模型` (NOT desktop CLI fields), iCloud shows `在文件中显示`.
+		// Settings modal: Assistant defaults to Gemini, provides direct API key management while Continuation uses Anthropic, hides desktop CLI fields, and iCloud shows `在文件中显示`.
 		await page.locator('.topbar').getByRole('button', { name: '设置' }).click();
 		const settingsModal = page.locator('.mobile-settings-modal');
 		await expect(settingsModal).toBeVisible();
 		await settingsModal.getByRole('tab', { name: '助手' }).click();
-		await expect(settingsModal.getByLabel('服务商')).toBeVisible();
+		await expect(settingsModal.getByLabel('服务商')).toHaveValue('gemini');
 		await expect(settingsModal.getByLabel('模型')).toBeVisible();
 		await expect(settingsModal.getByLabel('助手 Agent')).toHaveCount(0);
+		await expect(settingsModal.getByLabel('Antigravity 插件与 Hook')).toHaveCount(0);
 		await expect(settingsModal.getByLabel('自定义命令')).toHaveCount(0);
+		// Clear and re-set the Gemini API key directly from Settings -> Assistant without touching Continuation.
+		const assistantKeyControls = settingsModal.locator('.key-controls');
+		await expect(assistantKeyControls).toContainText('已设置');
+		await assistantKeyControls.getByRole('button', { name: '清除', exact: true }).click();
+		await expect(assistantKeyControls).toContainText('未设置');
+		await assistantKeyControls.getByRole('button', { name: 'API key 设置', exact: true }).click();
+		await settingsModal.getByLabel('API key', { exact: true }).fill('sk-gemini-from-assistant-tab');
+		await settingsModal.getByRole('button', { name: '确定', exact: true }).click();
+		await expect(assistantKeyControls).toContainText('已设置');
+		// Switching Assistant provider to openaiCompatible still exposes API key controls for remote compatible endpoints.
+		await settingsModal.getByLabel('服务商').selectOption('openaiCompatible');
+		await expect(settingsModal.locator('.key-controls')).toBeVisible();
+		await expect(settingsModal.locator('.key-controls')).toContainText('未设置');
+		await settingsModal.getByLabel('服务商').selectOption('gemini');
+		await expect(settingsModal.locator('.key-controls')).toContainText('已设置');
+		// Switching categories resets the settings pane scroll position to the top.
+		await settingsModal.getByRole('tab', { name: '编辑器' }).click();
+		const scrolledBeforeSwitch = await settingsModal.locator('.settings-pane').evaluate((el) => {
+			el.scrollTop = 240;
+			return el.scrollTop;
+		});
+		expect(scrolledBeforeSwitch).toBeGreaterThan(0);
 		await settingsModal.getByRole('tab', { name: 'iCloud' }).click();
+		const scrollAfterSwitch = await settingsModal.locator('.settings-pane').evaluate((el) => el.scrollTop);
+		expect(scrollAfterSwitch).toBe(0);
 		await expect(settingsModal.getByRole('button', { name: '在文件中显示' })).toBeVisible();
 		await settingsModal.getByRole('button', { name: '完成' }).click();
 		await expect(settingsModal).toBeHidden();
 
-		// Assistant panel: picker visible + send message receives thought & reply.
+		// Assistant panel: defaults to Gemini Flash-Lite + send message receives thought & reply.
 		await page.locator('.sidebar.right nav.segments').getByRole('button', { name: '助手' }).click();
 		const assistantPanel = page.locator('.assistant-panel');
-		await expect(assistantPanel.locator('.assistant-option-trigger')).toBeVisible();
+		await expect(assistantPanel.locator('.assistant-option-trigger')).toContainText('Gemini · gemini-3.5-flash-lite');
 		await assistantPanel.getByLabel('给助手的消息').fill('帮我构思下一段');
 		await assistantPanel.getByRole('button', { name: '发送' }).click();
 		await expect(assistantPanel).toContainText('黄铜钥匙');
@@ -301,6 +326,35 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await page.locator('.drawer-backdrop').click({ position: { x: 100, y: 400 } });
 		await expect(page.locator('.sidebar.right')).toBeHidden();
 		await expectNoHorizontalOverflow(page, 820);
+
+		// iPad Portrait Settings -> Assistant: `默认：gemini-3.5-flash-lite` fits without truncation or row overflow.
+		await page.locator('.topbar').getByRole('button', { name: '设置' }).click();
+		const ipadSettings = page.locator('.mobile-settings-modal');
+		await expect(ipadSettings).toBeVisible();
+		await ipadSettings.getByRole('tab', { name: '助手' }).click();
+		const ipadModelFit = await ipadSettings.locator('#setting-assistant\\.apiModel').evaluate((el) => {
+			const input = el as HTMLInputElement;
+			const style = getComputedStyle(input);
+			const canvas = document.createElement('canvas');
+			const ctx = canvas.getContext('2d')!;
+			ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+			const textWidth = ctx.measureText(input.placeholder).width;
+			const innerWidth = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+			const rowRect = input.closest('.settings-item')!.getBoundingClientRect();
+			const inputRect = input.getBoundingClientRect();
+			return {
+				placeholder: input.placeholder,
+				textWidth,
+				innerWidth,
+				fitsRow: inputRect.right <= rowRect.right + 1,
+			};
+		});
+		expect(ipadModelFit.placeholder).toBe('默认：gemini-3.5-flash-lite');
+		expect(ipadModelFit.innerWidth).toBeGreaterThanOrEqual(ipadModelFit.textWidth);
+		expect(ipadModelFit.fitsRow).toBe(true);
+		await expectNoHorizontalOverflow(page, 820);
+		await ipadSettings.getByRole('button', { name: '完成' }).click();
+		await expect(ipadSettings).toBeHidden();
 	});
 
 	test('iPhone (390x844): zero horizontal overflow, compact drawer mutual exclusion & auto-close, stacked split editor', async ({
@@ -407,13 +461,35 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		expect(paneRightBox!.y).toBeGreaterThanOrEqual(paneLeftBox!.y + paneLeftBox!.height - 2);
 		await expectNoHorizontalOverflow(page, 390);
 
-		// Settings modal on iPhone -> zero horizontal overflow across categories.
+		// Settings modal on iPhone -> zero horizontal overflow across categories and un-truncated Gemini model placeholder.
 		await page.locator('.topbar').getByRole('button', { name: '设置' }).click();
 		const settingsModal = page.locator('.mobile-settings-modal');
 		await expect(settingsModal).toBeVisible();
 		for (const tabName of ['编辑器', '续写', '助手', 'iCloud']) {
 			await settingsModal.getByRole('tab', { name: tabName }).click();
 			await expectNoHorizontalOverflow(page, 390);
+			if (tabName === '助手') {
+				const phoneModelFit = await settingsModal.locator('#setting-assistant\\.apiModel').evaluate((el) => {
+					const input = el as HTMLInputElement;
+					const style = getComputedStyle(input);
+					const canvas = document.createElement('canvas');
+					const ctx = canvas.getContext('2d')!;
+					ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+					const textWidth = ctx.measureText(input.placeholder).width;
+					const innerWidth = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+					const rowRect = input.closest('.settings-item')!.getBoundingClientRect();
+					const inputRect = input.getBoundingClientRect();
+					return {
+						placeholder: input.placeholder,
+						textWidth,
+						innerWidth,
+						fitsRow: inputRect.right <= rowRect.right + 1,
+					};
+				});
+				expect(phoneModelFit.placeholder).toBe('默认：gemini-3.5-flash-lite');
+				expect(phoneModelFit.innerWidth).toBeGreaterThanOrEqual(phoneModelFit.textWidth);
+				expect(phoneModelFit.fitsRow).toBe(true);
+			}
 		}
 		await settingsModal.getByRole('button', { name: '完成' }).click();
 		await expect(settingsModal).toBeHidden();

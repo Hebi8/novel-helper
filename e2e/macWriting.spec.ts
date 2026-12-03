@@ -299,11 +299,22 @@ test('settings window switches all 7 categories, loads legacy settings.json, pre
 			const expectedVersion = JSON.parse(await readFile(resolve('package.json'), 'utf8')).version as string;
 			await expect(settings.locator('.settings-pane')).toContainText(expectedVersion);
 
+			// Assistant category defaults to Google Antigravity (agy) with customizations off, and toggling persists cleanly.
+			await settings.getByRole('tab', { name: '助手', exact: true }).click();
+			const agentSelect = settings.getByRole('combobox', { name: '助手 Agent', exact: true });
+			await expect(agentSelect).toHaveValue('agy');
+			const agyCustomSwitch = settings.getByRole('switch', { name: 'Antigravity 插件与 Hook', exact: true });
+			await expect(agyCustomSwitch).not.toBeChecked();
+			await agyCustomSwitch.click();
+			await expect(agyCustomSwitch).toBeChecked();
+
 			// Saved settings.json retains updated values.
 			const saved = JSON.parse(await readFile(join(data, 'settings.json'), 'utf8'));
 			expect(saved['editor.headingCenter']).toBe(true);
 			expect(saved['editor.lineHeight']).toBe('loose');
 			expect(saved['appearance.theme']).toBe('light');
+			expect(saved['assistant.agent']).toBe('agy');
+			expect(saved['assistant.agyCustomizations']).toBe(true);
 		},
 	);
 });
@@ -372,7 +383,9 @@ test('assistant usage records tokens and cumulative cost delta, lists separately
 			await expect(todayTable).toContainText('Fable 5.2 · 助手');
 			await expect(todayTable).toContainText('合计');
 			await expect(todayTable).toContainText('$0.3314');
-			await expect(reportView).toContainText('助手走本机的 Claude Code；用订阅登录时，金额是按 API 价格折算的参考值，不是实际扣费。');
+			await expect(reportView).toContainText(
+				'桌面端助手走本机 Agent（Google Antigravity、Claude Code 或自定义 ACP），移动端走所配 API key；用订阅登录时，金额是按 API 价格折算的参考值，不是实际扣费。',
+			);
 		},
 	);
 });

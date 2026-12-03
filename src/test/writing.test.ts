@@ -306,5 +306,7 @@ describe('SettingsStore backward compatibility', () => {
 		assert.equal(loaded['editor.firstLineIndent'], defaults['editor.firstLineIndent']);
 		assert.equal(loaded['editor.dayStartHour'], 0);
 		assert.equal(loaded['appearance.theme'], 'system');
+		assert.equal(loaded['assistant.agyCustomizations'], false);
+		assert.equal(loaded['assistant.apiProvider'], 'gemini');
 	});
 });

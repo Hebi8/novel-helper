@@ -616,7 +616,11 @@ test('setting change classification separates completion, appearance/editor/snap
 	assert.equal(isCompletionSettingKey('editor.fontSize'), false);
 	assert.equal(isCompletionSettingKey('editor.dayStartHour'), false);
 	assert.equal(isCompletionSettingKey('snapshots.intervalMinutes'), false);
+	assert.equal(defaults['assistant.agent'], 'agy');
+	assert.equal(defaults['assistant.agyCustomizations'], false);
+	assert.equal(defaults['assistant.apiProvider'], 'gemini');
 	assert.equal(isCompletionSettingKey('assistant.agent'), false);
+	assert.equal(isCompletionSettingKey('assistant.agyCustomizations'), false);
 
 	assert.equal(isCompletionSettingKey('enabled'), true);
 	assert.equal(isCompletionSettingKey('provider'), true);
@@ -633,12 +637,16 @@ test('setting change classification separates completion, appearance/editor/snap
 			'editor.fontSize': 20,
 			'snapshots.intervalMinutes': 30,
 			'assistant.agent': 'custom',
+			'assistant.agyCustomizations': true,
 		}),
 		completionSettingsKey(base),
 	);
 	assert.notEqual(completionSettingsKey({ ...base, maxSuggestionChars: 150 }), completionSettingsKey(base));
 	assert.equal(assistantSettingsKey({ ...base, 'appearance.theme': 'dark' }), assistantSettingsKey(base));
 	assert.notEqual(assistantSettingsKey({ ...base, 'assistant.agent': 'custom' }), assistantSettingsKey(base));
+	assert.notEqual(assistantSettingsKey({ ...base, 'assistant.agyCustomizations': true }), assistantSettingsKey(base));
+	assert.notEqual(assistantSettingsKey({ ...base, 'gemini.model': 'gemini-3.5-pro' }), assistantSettingsKey(base));
+	assert.notEqual(assistantSettingsKey({ ...base, 'openaiCompatible.baseUrl': 'http://localhost:8000/v1' }), assistantSettingsKey(base));
 });
 
 test('BookIndex.refreshPaths updates outlines immediately before waiting for watcher debounce', async (t) => {

@@ -141,17 +141,17 @@ summary: 十七岁，雾港邮局的送信员。
 
 支持 Anthropic、OpenAI、DeepSeek、Gemini 和 OpenAI 兼容接口。每个服务商单独设置 API key，只显示是否已设置。兼容接口地址和模型为 `openaiCompatible.baseUrl`、`openaiCompatible.model`，额外请求字段为 `extraRequestBody`。
 
-`usage.prices` 按模型 ID 设置每百万 token 的美元单价，字段为 `input`、`output`、`cacheRead`、`cacheWrite`。`usage.dailyLimitUsd` 是每日估算上限，`0` 为不限；到上限暂停自动请求，手动续写仍可用。不知道单价的请求标为未计价，不当作免费。助手通过本机 Claude Code 产生的用量同样记入账本并在底栏与用量报告里展示（订阅登录时按 API 价格折算为参考值，不是实际扣费），但不计入 `usage.dailyLimitUsd` 自动续写日上限（日上限只统计续写与大纲定位 API 请求）。
+`usage.prices` 按模型 ID 设置每百万 token 的美元单价，字段为 `input`、`output`、`cacheRead`、`cacheWrite`。`usage.dailyLimitUsd` 是每日估算上限，`0` 为不限；到上限暂停自动请求，手动续写仍可用。不知道单价的请求标为未计价，不当作免费。助手（桌面端通过本机 ACP Agent，移动端通过所配 API 服务商）产生的用量同样记入账本并在底栏与用量报告里展示（订阅登录时按 API 价格折算为参考值，不是实际扣费），但不计入 `usage.dailyLimitUsd` 自动续写日上限（日上限只统计续写与大纲定位 API 请求）。
 
 这些设置全部存在应用里。书里的配置不能更改服务商、地址、凭证、单价、上限或助手命令。
 
 ## 助手需要什么
 
-本机装好 Claude Code 并登录，Node.js 22+ 和 `npx` 可用。应用通过官方 `@agentclientprotocol/claude-agent-acp` 适配器启动它，自己不碰它的登录，也不把续写 API key 交给它。从程序坞启动时会读取登录 shell 的 PATH。
+Mac 桌面端默认使用 **Google Antigravity (`agy`)**，在面板未手动改选模型前默认切到 `gemini-4-hydrogen`。本机安装并登录 `agy` 命令行（如 `~/.local/bin/agy`，未登录可在终端运行 `agy acp --login`）；应用解析 `agy` 路径时会自动跳过指向 `Antigravity.app` 的 IDE 启动器符号链接。**Antigravity 插件与 Hook**（`assistant.agyCustomizations`）默认关闭，此时以纯净隔离环境（`<userData>/agy-gemini`）运行，不加载本机 `~/.gemini` 的全局插件、Hook 与记忆；打开后加载全局自定义配置。也可在设置中切换到 **Claude Code**（需本机装好 Claude Code、Node.js 22+ 和 `npx`，通过官方 `@agentclientprotocol/claude-agent-acp` 适配器启动）或自定义 ACP 命令。iOS / iPadOS 端走单 API 工具循环，默认服务商为 **Gemini**（默认模型 `gemini-3.5-flash-lite`），可在 **设置 → 助手** 直接配置其 API key。桌面端应用自己不碰本机 Agent 的登录，也不把续写 API key 交给它；从程序坞启动时会读取登录 shell 的 PATH。
 
-消息带上当前文件、光标和选区。agent 通过 ACP 报出模型或思考档位选项时，发送按钮左侧的按钮弹出模型列表和强度分段按钮直接切换，并按 agent 记住选择（没有缓存列表时在面板首次显示后后台启动 agent 开会话获取，中途切换 agent 会先结束旧连接再启动新 agent；有缓存时仍等发第一条消息才启动；新开或恢复会话时先恢复模型，再按新列表恢复思考档位；记住的值不在本次列表里时显示 agent 当前值，记忆原样保留）。超出可直接放行的书内操作时，面板只给 **允许这一次** 和 **不允许**。预设适配器会使用书目录里的 `.claude` 配置，其中的放行规则和钩子不经过应用许可卡片；使用他人的书前先检查这个目录。
+消息带上当前文件、光标和选区。agent 通过 ACP 报出模型或思考档位选项时，发送按钮左侧的按钮弹出模型列表和强度分段按钮直接切换，并按 agent 记住选择（没有缓存列表时在面板首次显示后后台启动 agent 开会话获取，中途切换 agent 会先结束旧连接再启动新 agent；有缓存时仍等发第一条消息才启动；新开或恢复会话时先恢复模型，再按新列表恢复思考档位；记住的值不在本次列表里时显示 agent 当前值，记忆原样保留）。超出可直接放行的书内操作时，面板只给 **允许这一次** 和 **不允许**；书内点目录（`.gemini`、`.agents`、`.claude`）和根目录的 Agent 规则文件（`GEMINI.md`、`AGENTS.md`、`CLAUDE.md`）在修改或新建前都会询问许可。使用 Claude Code 预设时，其适配器会使用书目录里的 `.claude` 配置，其中的放行规则和钩子不经过应用许可卡片；使用他人的书前先检查这些目录与文件。
 
-助手每轮前后留快照，列出改动文件，可以看差异、整轮退回；退回写回文稿时先写同目录临时文件再改名覆盖，并先保存现状，因此退回也能撤销。助手快照默认保留 50 份。自定义 ACP agent 用 `assistant.agent`、`assistant.command` 和 JSON 数组 `assistant.args` 配置，改动对下一次启动助手生效。
+助手每轮前后留快照，列出改动文件，可以看差异、整轮退回；退回写回文稿时先写同目录临时文件再改名覆盖，并先保存现状，因此退回也能撤销。助手快照默认保留 50 份。桌面端 ACP 预设与自定义 agent 通过 `assistant.agent`、`assistant.agyCustomizations`、`assistant.command` 和 JSON 数组 `assistant.args` 配置，改动对下一次启动助手生效。
 
 手打内容也存定时快照：快照存在应用数据目录的 `snapshots/<书的标识>/` 下（`<书的标识>` 取书根目录 `realpath` 的 SHA-256 前 16 位十六进制，同目录 `book.json` 记录书的真实路径）。距上一份快照（不论定时还是助手快照）达到设定间隔（`snapshots.intervalMinutes`，默认 `10` 分钟；填 `0` 关闭，不读基线也不驻留全书内容，从 `0` 改为非 `0` 时对已打开的书以那一刻的内容建立基线）后，保存、新建、改名或改写完成会在后台存一份整本书的快照，当次操作不等快照结束，失败时不影响已完成的操作并在顶栏提示一次；首次开书基线未读完时的书内写入会先等基线建完再写（基线失败不缓存，建成前只提示一次，下一次写入前重试），后台定时扫描进行时同一本书的下一次写入与助手开轮快照也会等扫描结束再执行。关书、关窗、退出时若上一份快照后有改动也存一份，退出前等待后台快照落盘（助手一轮运行期间不存定时快照）。定时快照默认保留 `100` 份（`snapshots.keep`），与助手快照分开计数，未变文件按内容哈希去重。顶栏 **快照** 将各快照按时间合并列出，可查看差异并退回到对应时间点，退回本身同样可撤销；书里若已有 `.novel-helper/snapshots` 会原样保留并排除在扫描和快照之外。
 

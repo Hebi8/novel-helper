@@ -4,6 +4,9 @@
 // the agent uses its own login.
 
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import * as path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import type {
 	AgentCapabilities,
@@ -34,21 +37,131 @@ export interface PromptTurn {
  * started from npx's cache without asking the registry.
  */
 export const CLAUDE_ADAPTER = '@agentclientprotocol/claude-agent-acp@0.106.0';
+export const DEFAULT_AGY_MODEL = 'gemini-4-hydrogen';
+
+export type AgentPreset = 'agy' | 'claude' | 'custom';
+
+export function resolveAgentPreset(agent: string): AgentPreset {
+	if (agent === 'claude' || agent === 'custom') {
+		return agent;
+	}
+	return 'agy';
+}
+
+const IDE_LAUNCHER_PATTERNS = [/\/Antigravity\.app\//i, /\/Contents\/Resources\/app\/bin\/antigravity$/i];
+
+function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean {
+	try {
+		if (!statSync(filePath).isFile()) {
+			return false;
+		}
+		accessSync(filePath, platform === 'win32' ? constants.F_OK : constants.X_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+export interface ResolveAgyBinaryOptions {
+	envPath?: string;
+	homeDir?: string;
+	platform?: NodeJS.Platform;
+	exists?: (filePath: string) => boolean;
+	realpath?: (filePath: string) => string;
+}
+
+/**
+ * Resolves the real `antigravity-cli` (`agy`) binary while skipping macOS Antigravity IDE
+ * launcher symlinks (`Antigravity.app/.../bin/antigravity`), which open the GUI instead of ACP.
+ * Returns `undefined` when no valid non-IDE executable is found so callers never spawn the IDE launcher.
+ */
+export function resolveAgyBinary(options: ResolveAgyBinaryOptions = {}): string | undefined {
+	const platform = options.platform ?? process.platform;
+	const envPath = options.envPath ?? process.env.PATH ?? '';
+	const homeDir = options.homeDir ?? homedir();
+	const exists = options.exists ?? ((filePath: string) => isExecutableFile(filePath, platform));
+	const resolveReal = options.realpath ?? ((filePath: string) => realpathSync(filePath));
+	const sep = platform === 'win32' ? ';' : ':';
+	const pathApi = platform === 'win32' ? path.win32 : path.posix;
+	const names = platform === 'win32' ? ['agy.exe', 'agy.cmd', 'agy'] : ['agy'];
+
+	const dirs: string[] = [];
+	const seenDirs = new Set<string>();
+	const addDir = (raw: string) => {
+		const trimmed = platform === 'win32' ? raw.trim().replace(/^"(.*)"$/, '$1') : raw.trim();
+		if (!trimmed) {
+			return;
+		}
+		const normalized = pathApi.normalize(trimmed);
+		if (!seenDirs.has(normalized)) {
+			seenDirs.add(normalized);
+			dirs.push(normalized);
+		}
+	};
+	for (const entry of envPath.split(sep)) {
+		addDir(entry);
+	}
+	if (homeDir) {
+		addDir(pathApi.join(homeDir, '.local', 'bin'));
+		addDir(pathApi.join(homeDir, '.gemini', 'antigravity-cli', 'bin'));
+	}
+
+	for (const dir of dirs) {
+		for (const name of names) {
+			const candidate = pathApi.join(dir, name);
+			if (!exists(candidate)) {
+				continue;
+			}
+			let resolved: string;
+			try {
+				resolved = resolveReal(candidate);
+			} catch {
+				continue;
+			}
+			const normalized = resolved.replace(/\\/g, '/');
+			if (IDE_LAUNCHER_PATTERNS.some((pattern) => pattern.test(normalized))) {
+				continue;
+			}
+			return candidate;
+		}
+	}
+	return undefined;
+}
 
 export interface AgentCommand {
 	command: string;
 	args: string[];
 	/** The session mode to put the agent in, if it has one by that name: the mode in which it asks before it acts. */
 	mode?: string;
+	/** Set when a preset binary could not be resolved to a valid executable (e.g. only an IDE launcher exists). */
+	notFound?: boolean;
 }
 
 /** The command that starts the agent the settings choose; undefined when a custom agent is chosen and no command is set. */
-export function agentCommand(settings: { agent: string; command: string; args: readonly string[] }): AgentCommand | undefined {
-	if (settings.agent !== 'custom') {
+export function agentCommand(settings: {
+	agent: string;
+	command: string;
+	args: readonly string[];
+	agyCustomizations?: boolean;
+	agyGeminiDir?: string;
+	agyBinary?: string;
+	resolveAgy?: () => string | undefined;
+}): AgentCommand | undefined {
+	const preset = resolveAgentPreset(settings.agent);
+	if (preset === 'custom') {
+		return settings.command.trim() ? { command: settings.command.trim(), args: [...settings.args] } : undefined;
+	}
+	if (preset === 'claude') {
 		// Claude Code starts in the mode of its own settings, which can be one that decides by itself; `default` asks.
 		return { command: 'npx', args: ['-y', CLAUDE_ADAPTER], mode: 'default' };
 	}
-	return settings.command.trim() ? { command: settings.command.trim(), args: [...settings.args] } : undefined;
+	const resolved = settings.agyBinary !== undefined ? settings.agyBinary || undefined : (settings.resolveAgy ?? resolveAgyBinary)();
+	const args = settings.agyCustomizations
+		? ['acp']
+		: settings.agyGeminiDir
+			? ['acp', '--gemini-dir', settings.agyGeminiDir, '--include-default-customizations=false']
+			: ['acp', '--include-default-customizations=false'];
+	return resolved ? { command: resolved, args, mode: 'default' } : { command: 'agy', args, mode: 'default', notFound: true };
 }
 
 /**
@@ -133,6 +246,11 @@ export class AgentClient {
 	 * answers; aborting `signal` ends it.
 	 */
 	static async start(command: AgentCommand, cwd: string, handlers: AgentHandlers, signal?: AbortSignal): Promise<AgentClient> {
+		if (command.notFound) {
+			const failure = new AgentFailure('not-found', `${command.command}: not found`);
+			handlers.closed(failure);
+			throw failure;
+		}
 		const acp = await import('@agentclientprotocol/sdk/unstable');
 		// On Windows npx is a .cmd file, which only a shell can run.
 		const child = spawn(command.command, command.args, { cwd, shell: process.platform === 'win32' });
