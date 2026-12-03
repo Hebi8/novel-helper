@@ -23,6 +23,7 @@ export interface TabBarState {
 }
 export interface PlusMenuData {
 	icloudBooks: ListedBook[];
+	localBooks?: ListedBook[];
 	recent: ListedBook[];
 }
 export interface Book {

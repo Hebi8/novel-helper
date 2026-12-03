@@ -108,10 +108,9 @@ export function LorePanel() {
 									</span>
 								</div>
 								{(conflicts.get(entry.id) ?? []).map((copy) => (
-									<button
-										type="button"
+									<div
 										key={copy.path}
-										className="tree-row lore-row conflict-copy-row"
+										className={`tree-row lore-row conflict-copy-row ${conflictMenu?.path === copy.path ? 'menu-open' : ''}`}
 										style={{ paddingLeft: 22 }}
 										onClick={() => workspace.openConflict(copy.path)}
 										onContextMenu={(event) => {
@@ -119,9 +118,25 @@ export function LorePanel() {
 											setConflictMenu({ path: copy.path, x: event.clientX, y: event.clientY });
 										}}
 									>
-										<span className="tree-name">{stem(copy.path)}</span>
+										<button type="button" className="tree-name">
+											{stem(copy.path)}
+										</button>
 										<small className="conflict-badge">{zh.conflictCopy}</small>
-									</button>
+										<span className="row-actions">
+											<button
+												type="button"
+												className="row-act row-dots"
+												aria-label={zh.moreActions}
+												onClick={(event) => {
+													event.stopPropagation();
+													const rect = event.currentTarget.getBoundingClientRect();
+													setConflictMenu({ path: copy.path, x: rect.left, y: rect.bottom + 4 });
+												}}
+											>
+												{zh.moreActions}
+											</button>
+										</span>
+									</div>
 								))}
 							</Fragment>
 						))}

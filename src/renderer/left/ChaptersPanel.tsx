@@ -286,9 +286,8 @@ export function ChaptersPanel({ tree, bookName, renameBookRequest, selected, ope
 					<div role="group">
 						{copies.map((copy) => (
 							<div key={copy.path} role="treeitem">
-								<button
-									type="button"
-									className="tree-row conflict-copy-row"
+								<div
+									className={`tree-row conflict-copy-row ${conflictMenu?.path === copy.path ? 'menu-open' : ''}`}
 									style={{ paddingLeft: 12 + (depth + 1) * 14 }}
 									onClick={() => workspace.openConflict(copy.path)}
 									onContextMenu={(event) => {
@@ -297,9 +296,25 @@ export function ChaptersPanel({ tree, bookName, renameBookRequest, selected, ope
 										setConflictMenu({ path: copy.path, x: event.clientX, y: event.clientY });
 									}}
 								>
-									<span className="tree-name">{stem(copy.path)}</span>
+									<button type="button" className="tree-name">
+										{stem(copy.path)}
+									</button>
 									<small className="conflict-badge">{zh.conflictCopy}</small>
-								</button>
+									<span className="row-actions">
+										<button
+											type="button"
+											className="row-act row-dots"
+											aria-label={zh.moreActions}
+											onClick={(event) => {
+												event.stopPropagation();
+												const rect = event.currentTarget.getBoundingClientRect();
+												setConflictMenu({ path: copy.path, x: rect.left, y: rect.bottom + 4 });
+											}}
+										>
+											{zh.moreActions}
+										</button>
+									</span>
+								</div>
 							</div>
 						))}
 						{item.children.map((child) => node(child, depth + 1))}

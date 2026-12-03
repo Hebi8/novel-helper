@@ -21,9 +21,8 @@ export function OutlinePanel() {
 	const renderCopies = (original: string | undefined, depth: number) =>
 		(original ? (conflicts.get(original) ?? []) : []).map((copy) => (
 			<div key={copy.path} role="treeitem">
-				<button
-					type="button"
-					className="tree-row conflict-copy-row"
+				<div
+					className={`tree-row conflict-copy-row ${menu?.path === copy.path ? 'menu-open' : ''}`}
 					style={{ paddingLeft: 12 + depth * 14 }}
 					onClick={() => workspace.openConflict(copy.path)}
 					onContextMenu={(event) => {
@@ -32,9 +31,25 @@ export function OutlinePanel() {
 						setMenu({ path: copy.path, x: event.clientX, y: event.clientY });
 					}}
 				>
-					<span className="tree-name">{stem(copy.path)}</span>
+					<button type="button" className="tree-name">
+						{stem(copy.path)}
+					</button>
 					<small className="conflict-badge">{zh.conflictCopy}</small>
-				</button>
+					<span className="row-actions">
+						<button
+							type="button"
+							className="row-act row-dots"
+							aria-label={zh.moreActions}
+							onClick={(event) => {
+								event.stopPropagation();
+								const rect = event.currentTarget.getBoundingClientRect();
+								setMenu({ path: copy.path, x: rect.left, y: rect.bottom + 4 });
+							}}
+						>
+							{zh.moreActions}
+						</button>
+					</span>
+				</div>
 			</div>
 		));
 	const branch = (prefix: string, depth: number) => {
@@ -50,18 +65,40 @@ export function OutlinePanel() {
 				const folder = folders.includes(name);
 				const file = folder ? [...merged].find((file) => file.replace(/\.(md|txt)$/, '') === name) : name;
 				const filePath = file ? prefix + file : undefined;
+				const targetPath = file ? prefix + file : path;
+				const isMenuOpen = menu?.path === targetPath;
 				const copies = renderCopies(filePath, depth + 1);
 				const label = file ? (
 					<button
+						type="button"
+						className="tree-name"
 						onClick={(event) => {
 							event.preventDefault();
+							event.stopPropagation();
 							void workspace.open(prefix + file);
 						}}
 					>
 						{name.replace(/\.(md|txt)$/, '')}
 					</button>
 				) : (
-					name
+					<span className="tree-name">{name}</span>
+				);
+				const actions = (
+					<span className="row-actions">
+						<button
+							type="button"
+							className="row-act row-dots"
+							aria-label={zh.moreActions}
+							onClick={(event) => {
+								event.preventDefault();
+								event.stopPropagation();
+								const rect = event.currentTarget.getBoundingClientRect();
+								setMenu({ path: targetPath, x: rect.left, y: rect.bottom + 4 });
+							}}
+						>
+							{zh.moreActions}
+						</button>
+					</span>
 				);
 				return (
 					<div
@@ -70,12 +107,15 @@ export function OutlinePanel() {
 						onContextMenu={(event) => {
 							event.preventDefault();
 							event.stopPropagation();
-							setMenu({ path: file ? prefix + file : path, x: event.clientX, y: event.clientY });
+							setMenu({ path: targetPath, x: event.clientX, y: event.clientY });
 						}}
 					>
 						{folder ? (
 							<details open>
-								<summary style={{ paddingLeft: 12 + depth * 14 }}>{label}</summary>
+								<summary className={`outline-folder-summary ${isMenuOpen ? 'menu-open' : ''}`} style={{ paddingLeft: 12 + depth * 14 }}>
+									{label}
+									{actions}
+								</summary>
 								<div role="group">
 									{copies}
 									{branch(path + '/', depth + 1)}
@@ -83,8 +123,9 @@ export function OutlinePanel() {
 							</details>
 						) : (
 							<>
-								<div className="tree-row" style={{ paddingLeft: 12 + depth * 14 }}>
+								<div className={`tree-row outline-leaf-row ${isMenuOpen ? 'menu-open' : ''}`} style={{ paddingLeft: 12 + depth * 14 }}>
 									{label}
+									{actions}
 								</div>
 								{copies.length ? <div role="group">{copies}</div> : null}
 							</>

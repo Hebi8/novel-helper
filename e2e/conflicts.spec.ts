@@ -116,6 +116,10 @@ test('identifies .md conflict copies in iCloud books, validates hashes and >5MB 
 		const chapterTree = page.getByRole('tree', { name: '章节', exact: true });
 		await expect(chapterTree.locator('.conflict-copy-row')).toContainText('第2章 灯塔 2');
 		await expect(chapterTree.locator('.conflict-copy-row')).toContainText('冲突副本');
+		await chapterTree.locator('.conflict-copy-row').hover();
+		await chapterTree.locator('.conflict-copy-row .row-dots').click();
+		await expect(page.getByRole('menuitem', { name: '在访达中显示', exact: true })).toBeVisible();
+		await page.keyboard.press('Escape');
 		const suggested = await page.evaluate((target) => window.novel.structure.suggest('chapter', target), chapterOriginal);
 		expect(suggested.name).toBe('第3章 ');
 
@@ -124,6 +128,10 @@ test('identifies .md conflict copies in iCloud books, validates hashes and >5MB 
 		const outlineTree = page.getByRole('tree', { name: '大纲', exact: true });
 		await expect(outlineTree.locator('.conflict-copy-row')).toContainText('第一卷 雾港 2');
 		await expect(outlineTree.locator('.conflict-copy-row')).toContainText('冲突副本');
+		await outlineTree.locator('.conflict-copy-row').hover();
+		await outlineTree.locator('.conflict-copy-row .row-dots').click();
+		await expect(page.getByRole('menuitem', { name: '在访达中显示', exact: true })).toBeVisible();
+		await page.keyboard.press('Escape');
 		await expect(page.getByRole('tree', { name: '看大纲', exact: true })).not.toContainText('冲突副本大纲节点');
 
 		// Lore tree shows the conflict copy under the original entry, without indexing its aliases.
@@ -131,6 +139,10 @@ test('identifies .md conflict copies in iCloud books, validates hashes and >5MB 
 		const loreTree = page.getByRole('tree', { name: '设定', exact: true });
 		await expect(loreTree.locator('.conflict-copy-row')).toContainText('林小满 2');
 		await expect(loreTree.locator('.conflict-copy-row')).toContainText('冲突副本');
+		await loreTree.locator('.conflict-copy-row').hover();
+		await loreTree.locator('.conflict-copy-row .row-dots').click();
+		await expect(page.getByRole('menuitem', { name: '在访达中显示', exact: true })).toBeVisible();
+		await page.keyboard.press('Escape');
 		await page.locator('.sidebar.right .segments').getByRole('button', { name: '看设定', exact: true }).click();
 		await page.getByRole('textbox', { name: '查找名字或别名', exact: true }).fill('冲突别名');
 		await expect(page.locator('.sidebar.right .sidebar-panel:visible .reference-list button')).toHaveCount(0);

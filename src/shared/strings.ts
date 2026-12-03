@@ -62,6 +62,7 @@ export const zh = {
 	searchBook: '全书搜索',
 	searchCount: (count: number) => `${count} 处`,
 	focus: '专注',
+	exitFocus: '退出专注',
 	renameShared: '大纲或摘要由多个节点共用，不能一起重命名',
 	renameLink: '路径包含符号链接，无法安全改动',
 	renameUnsupported: '这个磁盘不支持硬链接，无法在这里安全改名',
@@ -352,6 +353,7 @@ export const zh = {
 	linkAmbiguous: '标题有歧义',
 	nextNode: '下一个节点',
 	report: '上次发给模型的内容',
+	lastRequestReport: '上次请求',
 	usageReport: '用量和估算花费',
 	usageLoadFailed: (reason: string) => `用量记录读取失败，已保留原文件：${reason}`,
 

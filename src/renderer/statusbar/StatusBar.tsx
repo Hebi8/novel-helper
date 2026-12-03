@@ -75,6 +75,20 @@ export function StatusBar({
 				{zh.today} {status.today.requests} {zh.requests}
 				{status.priced ? <span className="status-usage-cost">{` · ${dollars(status.today.cost)}`}</span> : null}
 			</button>
+			{workspace.book ? (
+				<button
+					type="button"
+					className="status-report"
+					aria-label={zh.report}
+					title={zh.report}
+					disabled={!workspace.book}
+					onClick={() => {
+						void workspace.report('report');
+					}}
+				>
+					{zh.lastRequestReport}
+				</button>
+			) : null}
 			{workspace.chapter ? (
 				<button className="status-buoy" onClick={workspace.showOutline}>
 					{describeBuoy(workspace.buoy?.state, workspace.buoy?.lost, workspace.buoy?.unreadable)}

@@ -19,6 +19,7 @@ export function TreeMenu({
 	close(): void;
 	actions: TreeMenuAction[];
 }) {
+	const clampedX = typeof window === 'undefined' ? x : Math.max(8, Math.min(x, window.innerWidth - 180));
 	return (
 		<div
 			className="menu-backdrop"
@@ -33,7 +34,7 @@ export function TreeMenu({
 				className="context-menu"
 				role="menu"
 				aria-label={label}
-				style={{ left: x, top: y }}
+				style={{ left: clampedX, top: y }}
 				onMouseDown={(event) => event.stopPropagation()}
 			>
 				{actions.map((action, i) => (

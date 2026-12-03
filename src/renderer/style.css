@@ -114,6 +114,11 @@ select:focus-visible {
 	align-items: center;
 	-webkit-app-region: no-drag;
 }
+.topbar button:disabled {
+	opacity: 0.4;
+	cursor: default;
+	background: none;
+}
 .topbar strong {
 	font-size: 14px;
 	font-weight: 600;
@@ -1048,6 +1053,7 @@ select:focus-visible {
 }
 .conflict-copy-row {
 	color: var(--soft);
+	cursor: pointer;
 }
 .tree-row small.conflict-badge,
 .statusbar button.status-conflict {
@@ -1839,6 +1845,28 @@ select:focus-visible {
 .focus-mode .tabs {
 	display: none;
 }
+.focus-exit-pill {
+	position: fixed;
+	top: max(10px, env(safe-area-inset-top));
+	right: max(12px, env(safe-area-inset-right));
+	z-index: 25;
+	padding: 4px 10px;
+	font-size: 12px;
+	border-radius: 999px;
+	border: 1px solid var(--line);
+	background: color-mix(in srgb, var(--panel) 82%, transparent);
+	color: var(--soft);
+	backdrop-filter: blur(8px);
+	-webkit-backdrop-filter: blur(8px);
+	opacity: 0.65;
+	transition: opacity 0.15s ease;
+}
+.focus-exit-pill:hover,
+.focus-exit-pill:active {
+	opacity: 1;
+	color: var(--ink);
+	background: color-mix(in srgb, var(--panel) 94%, transparent);
+}
 
 .editor.center-line .cm-content {
 	padding-top: 45vh !important;
@@ -2115,6 +2143,47 @@ select:focus-visible {
 .tree-row:hover .row-actions,
 .tree-row.menu-open .row-actions,
 .tree-row:focus-within .row-actions {
+	display: inline-flex;
+}
+.tree summary.outline-folder-summary {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	border-radius: 6px;
+	padding: 5px 8px;
+	list-style: none;
+}
+.tree summary.outline-folder-summary::-webkit-details-marker {
+	display: none;
+}
+.tree summary.outline-folder-summary::before {
+	content: '▸';
+	color: var(--faint);
+	font-size: 10px;
+	flex-shrink: 0;
+}
+.tree details[open] > summary.outline-folder-summary::before {
+	content: '▾';
+}
+.tree summary.outline-folder-summary:hover,
+.tree summary.outline-folder-summary.menu-open {
+	background: var(--hover);
+}
+.tree summary.outline-folder-summary > .tree-name {
+	padding: 0;
+	text-align: left;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+.tree summary.outline-folder-summary > .row-actions,
+.tree-row.outline-leaf-row > .row-actions {
+	margin-left: auto;
+}
+.tree summary.outline-folder-summary:hover .row-actions,
+.tree summary.outline-folder-summary.menu-open .row-actions,
+.tree summary.outline-folder-summary:focus-within .row-actions {
 	display: inline-flex;
 }
 .tree-row > button.row-act,
@@ -2597,7 +2666,20 @@ select:focus-visible {
 	z-index: 18;
 	background: #0004;
 }
-@media (max-width: 959px) {
+@media (min-width: 1px) and (max-width: 959px) {
+	.topbar {
+		gap: 10px;
+	}
+	.topbar strong {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		min-width: 0;
+	}
+	.topbar button.topbar-book {
+		min-width: 0;
+		flex-shrink: 1;
+	}
 	.workspace {
 		position: relative;
 		overflow: hidden;
@@ -2619,20 +2701,50 @@ select:focus-visible {
 		right: 0;
 	}
 }
-@media (max-width: 679px) {
+@media (min-width: 1px) and (max-width: 679px) {
 	.topbar {
-		gap: 6px;
-		padding: 0 8px;
+		gap: 2px;
+		padding: 0 6px;
+	}
+	.topbar button,
+	:root[data-platform='ios'] .topbar button {
+		min-width: 26px;
+		min-height: 30px;
+		padding: 3px;
+		flex-shrink: 0;
+		justify-content: center;
+	}
+	.topbar button.topbar-continue,
+	:root[data-platform='ios'] .topbar button.topbar-continue {
+		min-width: 0;
+		padding: 3px 6px;
+		font-size: 12px;
 	}
 	.topbar strong {
+		font-size: 13px;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		max-width: 120px;
+		min-width: 0;
+		flex-shrink: 1;
+		max-width: 76px;
+	}
+	.topbar button.topbar-book,
+	:root[data-platform='ios'] .topbar button.topbar-book {
+		min-width: 0;
+		flex-shrink: 1;
+		max-width: 76px;
+		padding: 3px 4px;
+		gap: 2px;
+		justify-content: flex-start;
+	}
+	.topbar .grow {
+		flex: 1 1 0;
+		min-width: 0;
 	}
 	.statusbar {
-		gap: 8px;
-		padding: 0 10px;
+		gap: 6px;
+		padding: 0 8px;
 		font-size: 11px;
 		overflow: hidden;
 		white-space: nowrap;
@@ -2645,12 +2757,15 @@ select:focus-visible {
 	}
 	.statusbar .status-daily-words,
 	.statusbar .status-usage,
+	.statusbar .status-report,
 	.statusbar .status-buoy {
 		flex: 0 1 auto;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
+	.statusbar .status-usage,
+	.statusbar .status-report,
 	.statusbar .status-buoy {
 		display: block;
 	}

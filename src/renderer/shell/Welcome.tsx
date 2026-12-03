@@ -82,6 +82,15 @@ export function Welcome({
 			>
 				{zh.newBook}
 			</button>
+			<button
+				type="button"
+				className="open-folder"
+				onClick={() => {
+					void window.novel.settings.open();
+				}}
+			>
+				{zh.settings}
+			</button>
 			{recent.length ? (
 				<section aria-label={zh.recent}>
 					<h2>{zh.recent}</h2>

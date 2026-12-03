@@ -709,10 +709,18 @@ export function App() {
 					savingToICloud={modal?.kind === 'icloudConfirm' || modal?.kind === 'trashConfirm' || savingICloud || trashing}
 					saveToICloud={requestSaveToICloud}
 					manualContinue={actions.manual}
+					quickOpen={openQuick}
+					searchBook={openSearch}
+					toggleFocus={toggleFocus}
 					openSnapshots={openSnapshots}
 					left={actions['left:toggle']}
 					right={actions['right:toggle']}
 				/>
+				{focus ? (
+					<button type="button" className="focus-exit-pill" aria-label={zh.exitFocus} title={zh.exitFocus} onClick={toggleFocus}>
+						{zh.exitFocus}
+					</button>
+				) : null}
 				{openResult?.kind === 'error' && book ? (
 					<div role="alert" className="notice">
 						{errorMessage(openResult.message)}

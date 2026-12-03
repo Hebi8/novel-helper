@@ -54,7 +54,15 @@ export function Search({ close }: { close(): void }) {
 	};
 	let row = 0;
 	return (
-		<div className="popover-backdrop">
+		<div
+			className="popover-backdrop"
+			onMouseDown={(event) => {
+				if (event.target === event.currentTarget) {
+					close();
+					workspace.focusEditor();
+				}
+			}}
+		>
 			<div
 				className="quick-open book-search"
 				role="dialog"

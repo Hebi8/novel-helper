@@ -192,6 +192,19 @@ export function TabBar() {
 								))}
 							</>
 						) : null}
+						{menu.data.localBooks?.length ? (
+							<>
+								<hr />
+								<div className="menu-group-label" role="presentation">
+									{zh.localBooks}
+								</div>
+								{menu.data.localBooks.map((item) => (
+									<button key={`local:${item.root}`} type="button" role="menuitem" onClick={() => pickBook(item.root)}>
+										<span>{item.name}</span>
+									</button>
+								))}
+							</>
+						) : null}
 						{menu.data.recent.length ? (
 							<>
 								<hr />

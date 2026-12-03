@@ -78,6 +78,13 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(page.getByRole('region', { name: 'iCloud 里的书' })).toContainText('雾港');
 		await expect(page.getByRole('region', { name: '本机里的书' })).toContainText('海风手记');
 
+		// Settings opens directly from the Welcome button and closes via `完成`.
+		await page.locator('.welcome').getByRole('button', { name: '设置', exact: true }).click();
+		const welcomeSettings = page.locator('.mobile-settings-modal');
+		await expect(welcomeSettings).toBeVisible();
+		await welcomeSettings.getByRole('button', { name: '完成' }).click();
+		await expect(welcomeSettings).toBeHidden();
+
 		// New book sheet opens from Welcome, disables Create when empty, shows Chinese error on duplicate name.
 		await page.getByRole('button', { name: '新建一本书' }).click();
 		const newBookDialog = page.getByRole('dialog', { name: '新建一本书' });
@@ -101,15 +108,63 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(dotsBtn).toBeVisible();
 		await dotsBtn.click();
 		await expect(page.getByRole('menuitem', { name: '在文件中显示' })).toBeVisible();
-		await page.keyboard.press('Escape');
+		await page.locator('.menu-backdrop').click({ position: { x: 600, y: 400 } });
+
+		// Left OutlinePanel also provides touch `⋯` menus on folder & leaf rows showing `在文件中显示`.
+		await page.locator('.sidebar.left .segments').getByRole('button', { name: '大纲', exact: true }).click();
+		const outlineFolderDots = page.locator('.sidebar.left summary.outline-folder-summary .row-dots').first();
+		await expect(outlineFolderDots).toBeVisible();
+		await outlineFolderDots.click();
+		await expect(page.getByRole('menuitem', { name: '在文件中显示' })).toBeVisible();
+		await page.locator('.menu-backdrop').click({ position: { x: 600, y: 400 } });
+		const outlineLeafDots = page.locator('.sidebar.left .outline-leaf-row .row-dots').first();
+		await expect(outlineLeafDots).toBeVisible();
+		await outlineLeafDots.click();
+		await expect(page.getByRole('menuitem', { name: '在文件中显示' })).toBeVisible();
+		await page.locator('.menu-backdrop').click({ position: { x: 600, y: 400 } });
+		await page.locator('.sidebar.left .segments').getByRole('button', { name: '章节', exact: true }).click();
+
+		// 1-degree TopBar workspace actions (`快速打开`, `全书搜索`, `专注` -> `退出专注`) work without keyboard shortcuts.
+		await page.locator('.topbar').getByRole('button', { name: '快速打开', exact: true }).click();
+		const quickDialog = page.getByRole('dialog', { name: '快速打开', exact: true });
+		await expect(quickDialog).toBeVisible();
+		await quickDialog.getByRole('textbox', { name: '快速打开', exact: true }).fill('陆青');
+		await quickDialog.getByRole('option', { name: /陆青/ }).first().click();
+		await expect(quickDialog).toBeHidden();
+		await expect(page.locator('.tabs [aria-selected="true"]')).toContainText('陆青');
+
+		await page.locator('.topbar').getByRole('button', { name: '全书搜索', exact: true }).click();
+		const searchDialog = page.getByRole('dialog', { name: '全书搜索', exact: true });
+		await expect(searchDialog).toBeVisible();
+		await searchDialog.getByRole('textbox', { name: '全书搜索', exact: true }).fill('盐花印');
+		await searchDialog
+			.getByRole('option', { name: /盐花印/ })
+			.first()
+			.click();
+		await expect(searchDialog).toBeHidden();
+		await expect(page.locator('.tabs [aria-selected="true"]')).toContainText('第1章 来信');
+
+		await page.locator('.topbar').getByRole('button', { name: '专注', exact: true }).click();
+		await expect(page.locator('.app')).toHaveClass(/focus-mode/);
+		await expect(page.locator('.topbar')).toBeHidden();
+		await expect(page.locator('.statusbar')).toBeHidden();
+		await expect(page.locator('.book-tabbar')).toHaveCount(0);
+		const exitFocusPill = page.getByRole('button', { name: '退出专注', exact: true });
+		await expect(exitFocusPill).toBeVisible();
+		await exitFocusPill.click();
+		await expect(page.locator('.app')).not.toHaveClass(/focus-mode/);
+		await expect(page.locator('.topbar')).toBeVisible();
+		await expect(page.locator('.statusbar')).toBeVisible();
+		await expect(page.locator('.book-tabbar')).toBeVisible();
+		await expect(exitFocusPill).toHaveCount(0);
 
 		// Open Chapter 2 (`第2章 灯塔`) and verify VERY FIRST TAP on `.lore-name` opens `.lore-tooltip` even when cursor starts elsewhere.
 		await page.locator('.sidebar.left').getByRole('button', { name: '第2章 灯塔' }).click();
-		await expect(page.locator('.cm-content')).toContainText('林小满敲了三下');
+		await expect(page.locator('.editor-pane:visible .cm-content')).toContainText('林小满敲了三下');
 
 		// Place cursor on the heading line first so tapping `.lore-name` on line 3 triggers a real selection change on the first tap.
-		await page.locator('.cm-line', { hasText: '第2章 灯塔' }).first().click();
-		const loreWord = page.locator('.cm-content .lore-name', { hasText: '林小满' }).first();
+		await page.locator('.editor-pane:visible .cm-line', { hasText: '第2章 灯塔' }).first().click();
+		const loreWord = page.locator('.editor-pane:visible .cm-content .lore-name', { hasText: '林小满' }).first();
 		await expect(loreWord).toBeVisible();
 		await loreWord.click();
 		const loreTooltip = page.locator('.lore-tooltip');
@@ -118,7 +173,7 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(loreTooltip.getByRole('button', { name: '并排打开', exact: true })).toBeVisible();
 
 		// Tapping elsewhere in prose dismisses the touch LoreCard; tapping `.lore-name` once again re-opens it on first tap.
-		await page.locator('.cm-line', { hasText: '你怎么在这儿' }).first().click();
+		await page.locator('.editor-pane:visible .cm-line', { hasText: '你怎么在这儿' }).first().click();
 		await expect(loreTooltip).toBeHidden();
 		await loreWord.click();
 		await expect(loreTooltip).toBeVisible();
@@ -126,8 +181,8 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		// Open Lore entry beside chapter -> LoreForm renders cleanly.
 		await loreTooltip.getByRole('button', { name: '并排打开', exact: true }).click();
 		await expect(page.locator('.editor-panes.split')).toBeVisible();
-		await expect(page.locator('.lore-form')).toContainText('林小满');
-		await expect(page.locator('.lore-form')).toContainText('人物');
+		await expect(page.locator('.editor-pane:visible .lore-form')).toContainText('林小满');
+		await expect(page.locator('.editor-pane:visible .lore-form')).toContainText('人物');
 
 		// Close split and focus Chapter 2 at end to trigger manual continuation via TopBar `续写`.
 		await page.locator('.topbar').getByRole('button', { name: '并排' }).click();
@@ -149,6 +204,14 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await ghostBar.getByRole('button', { name: '收下', exact: true }).click();
 		await expect(editorContent).toContainText('远处灯塔的光束慢慢扫过水面。');
 		await expect(ghostBar).toBeHidden();
+
+		// StatusBar 1-degree `上次请求` opens the last-request continuation report tab.
+		const reportButton = page.locator('.statusbar').getByRole('button', { name: '上次发给模型的内容', exact: true });
+		await expect(reportButton).toHaveText('上次请求');
+		await reportButton.click();
+		await expect(page.locator('.tabs [aria-selected="true"]')).toContainText('上次发给模型的内容');
+		await expect(page.locator('.report-view:visible h1')).toHaveText('上次发给模型的内容');
+		await page.locator('.tabs [role="tab"]', { hasText: '第2章 灯塔' }).click();
 
 		// Settings modal: Assistant shows Single-API `服务商` + `模型` (NOT desktop CLI fields), iCloud shows `在文件中显示`.
 		await page.locator('.topbar').getByRole('button', { name: '设置' }).click();
@@ -173,9 +236,12 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(assistantPanel).toContainText('黄铜钥匙');
 		await expect(assistantPanel.locator('.assistant-thought')).toBeVisible();
 
-		// Multi-book tab bar: create a new book from `+` menu or open another tab, then switch tabs.
+		// Multi-book tab bar: `+` menu lists iOS `本机里的书` (`海风手记`) alongside iCloud books, and can create & switch tabs.
 		await page.locator('.book-tabbar-plus').click();
-		await page.getByRole('menuitem', { name: '新建一本书…' }).click();
+		const plusMenu = page.getByRole('menu', { name: '＋', exact: true });
+		await expect(plusMenu).toContainText('本机里的书');
+		await expect(plusMenu.getByRole('menuitem', { name: '海风手记', exact: true })).toBeVisible();
+		await plusMenu.getByRole('menuitem', { name: '新建一本书…' }).click();
 		const sheet = page.getByRole('dialog', { name: '新建一本书' });
 		await sheet.getByLabel('书文件夹名称').fill('夜航船');
 		await sheet.getByRole('button', { name: '创建' }).click();
@@ -253,10 +319,46 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(page.locator('.cm-content')).toContainText('林小满敲了三下');
 		await expectNoHorizontalOverflow(page, 390);
 
-		// iPhone StatusBar word count must never clip past 390px viewport width.
+		// iPhone StatusBar word count must never clip past 390px viewport width, and every TopBar control fits cleanly inside 390px.
 		const wordsBox = await page.locator('.statusbar .status-chapter-words').boundingBox();
 		expect(wordsBox).not.toBeNull();
 		expect(wordsBox!.x + wordsBox!.width).toBeLessThanOrEqual(390);
+		const topbarOverflow = await page.locator('.topbar button:visible').evaluateAll((buttons) =>
+			buttons.map((button) => {
+				const rect = button.getBoundingClientRect();
+				return { label: button.getAttribute('aria-label') ?? button.textContent?.trim(), left: rect.left, right: rect.right };
+			}),
+		);
+		for (const item of topbarOverflow) {
+			expect(item.left).toBeGreaterThanOrEqual(0);
+			expect(item.right).toBeLessThanOrEqual(390);
+		}
+
+		// Focus mode on iPhone enters cleanly and exits via the floating touch pill with zero overflow.
+		await page.locator('.topbar').getByRole('button', { name: '专注', exact: true }).click();
+		await expect(page.locator('.app')).toHaveClass(/focus-mode/);
+		await expectNoHorizontalOverflow(page, 390);
+		await page.getByRole('button', { name: '退出专注', exact: true }).click();
+		await expect(page.locator('.app')).not.toHaveClass(/focus-mode/);
+		await expectNoHorizontalOverflow(page, 390);
+
+		// Opening local book (`海风手记`, which renders `.topbar-book` with caret) via TabBar `＋` menu also fits within 390px.
+		await page.locator('.book-tabbar-plus').click();
+		await page.getByRole('menu', { name: '＋', exact: true }).getByRole('menuitem', { name: '海风手记', exact: true }).click();
+		await expect(page.locator('.topbar button.topbar-book')).toBeVisible();
+		await expectNoHorizontalOverflow(page, 390);
+		const localTopbarBoxes = await page.locator('.topbar button:visible').evaluateAll((buttons) =>
+			buttons.map((button) => {
+				const rect = button.getBoundingClientRect();
+				return { label: button.getAttribute('aria-label') ?? button.textContent?.trim(), left: rect.left, right: rect.right };
+			}),
+		);
+		for (const item of localTopbarBoxes) {
+			expect(item.left).toBeGreaterThanOrEqual(0);
+			expect(item.right).toBeLessThanOrEqual(390);
+		}
+		await page.locator('.book-tab', { hasText: '雾港' }).click();
+		await expect(page.locator('.cm-content')).toContainText('林小满敲了三下');
 
 		// Open Lore beside chapter -> split editor stacks vertically on iPhone (< 680px)!
 		await page.locator('.cm-content .lore-name', { hasText: '林小满' }).first().click();

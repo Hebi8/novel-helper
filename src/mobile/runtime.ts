@@ -1298,10 +1298,10 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 				}
 			},
 			close: (id) => closeTab(id),
-			openMenu: async (): Promise<PlusMenuData> => ({
-				icloudBooks: await listICloudEntries(),
-				recent: await listRecentEntries(),
-			}),
+			openMenu: async (): Promise<PlusMenuData> => {
+				const [icloudBooks, localBooks, recent] = await Promise.all([listICloudEntries(), listLocalEntries(), listRecentEntries()]);
+				return { icloudBooks, localBooks, recent };
+			},
 			closeMenu: async () => {},
 			openBook: async (root) => {
 				await openRootInMode(root, false, true);

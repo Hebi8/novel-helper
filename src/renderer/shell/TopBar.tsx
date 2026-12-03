@@ -8,6 +8,9 @@ export function TopBar({
 	savingToICloud = false,
 	saveToICloud,
 	manualContinue,
+	quickOpen,
+	searchBook,
+	toggleFocus,
 	openSnapshots,
 	left,
 	right,
@@ -17,6 +20,9 @@ export function TopBar({
 	savingToICloud?: boolean;
 	saveToICloud?(): void;
 	manualContinue?(): void;
+	quickOpen(): void;
+	searchBook(): void;
+	toggleFocus(): void;
 	openSnapshots(): void;
 	left(): void;
 	right(): void;
@@ -27,7 +33,7 @@ export function TopBar({
 	);
 	return (
 		<header className="topbar">
-			<button aria-label={zh.left} onClick={left}>
+			<button type="button" aria-label={zh.left} title={zh.left} onClick={left}>
 				<PanelIcon />
 			</button>
 			<SplitButton />
@@ -66,6 +72,7 @@ export function TopBar({
 					type="button"
 					className="topbar-continue"
 					aria-label={zh.manualContinue}
+					title={zh.manualContinue}
 					disabled={!name}
 					onPointerDown={(event) => event.preventDefault()}
 					onMouseDown={(event) => event.preventDefault()}
@@ -74,24 +81,79 @@ export function TopBar({
 					{zh.manualContinue}
 				</button>
 			) : null}
-			<button aria-label={zh.assistantSnapshots} disabled={!name} onClick={openSnapshots}>
+			<button type="button" aria-label={zh.quickOpen} title={zh.quickOpen} disabled={!name} onClick={quickOpen}>
+				<svg
+					width="18"
+					height="18"
+					viewBox="0 0 20 20"
+					fill="none"
+					stroke="currentColor"
+					strokeWidth="1.5"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				>
+					<path d="M4 6.5l3 3-3 3M9.5 6.5h6.5M9.5 10h6.5M4 15.5h12" />
+				</svg>
+			</button>
+			<button type="button" aria-label={zh.searchBook} title={zh.searchBook} disabled={!name} onClick={searchBook}>
+				<svg
+					width="18"
+					height="18"
+					viewBox="0 0 20 20"
+					fill="none"
+					stroke="currentColor"
+					strokeWidth="1.5"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				>
+					<path d="M3 4.5A1.5 1.5 0 0 1 4.5 3h4L10 4.75h5.5A1.5 1.5 0 0 1 17 6.25V9M3 4.5v10A1.5 1.5 0 0 0 4.5 16H9" />
+					<circle cx="13.5" cy="13" r="2.75" />
+					<path d="m15.5 15 2 2" />
+				</svg>
+			</button>
+			<button type="button" aria-label={zh.assistantSnapshots} title={zh.assistantSnapshots} disabled={!name} onClick={openSnapshots}>
 				<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
 					<path d="M4 5.5h12v11H4zM6 3h8M2 9V7a7.5 7.5 0 1 1 0 6M2 9h4" />
 				</svg>
 			</button>
 			<FindButton />
+			<button type="button" aria-label={zh.focus} title={zh.focus} disabled={!name} onClick={toggleFocus}>
+				<svg
+					width="18"
+					height="18"
+					viewBox="0 0 20 20"
+					fill="none"
+					stroke="currentColor"
+					strokeWidth="1.5"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				>
+					<path d="M4 7.5V4h3.5M16 7.5V4h-3.5M4 12.5V16h3.5M16 12.5V16h-3.5" />
+				</svg>
+			</button>
 			<button
+				type="button"
 				aria-label={zh.settings}
+				title={zh.settings}
 				onClick={() => {
 					void window.novel.settings.open();
 				}}
 			>
-				<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
+				<svg
+					width="18"
+					height="18"
+					viewBox="0 0 20 20"
+					fill="none"
+					stroke="currentColor"
+					strokeWidth="1.5"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				>
+					<path d="M10.18 2h-.36a1.6 1.6 0 0 0-1.6 1.6v.14a1.6 1.6 0 0 1-.8 1.38l-.34.2a1.6 1.6 0 0 1-1.6 0l-.12-.06a1.6 1.6 0 0 0-2.18.58l-.18.3a1.6 1.6 0 0 0 .58 2.18l.12.08a1.6 1.6 0 0 1 .8 1.38v.42a1.6 1.6 0 0 1-.8 1.38l-.12.08a1.6 1.6 0 0 0-.58 2.18l.18.3a1.6 1.6 0 0 0 2.18.58l.12-.06a1.6 1.6 0 0 1 1.6 0l.34.2a1.6 1.6 0 0 1 .8 1.38V16.4a1.6 1.6 0 0 0 1.6 1.6h.36a1.6 1.6 0 0 0 1.6-1.6v-.14a1.6 1.6 0 0 1 .8-1.38l.34-.2a1.6 1.6 0 0 1 1.6 0l.12.06a1.6 1.6 0 0 0 2.18-.58l.18-.3a1.6 1.6 0 0 0-.58-2.18l-.12-.08a1.6 1.6 0 0 1-.8-1.38v-.42a1.6 1.6 0 0 1 .8-1.38l.12-.08a1.6 1.6 0 0 0 .58-2.18l-.18-.3a1.6 1.6 0 0 0-2.18-.58l-.12.06a1.6 1.6 0 0 1-1.6 0l-.34-.2a1.6 1.6 0 0 1-.8-1.38V3.6a1.6 1.6 0 0 0-1.6-1.6z" />
 					<circle cx="10" cy="10" r="2.5" />
-					<path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" />
 				</svg>
 			</button>
-			<button aria-label={zh.right} onClick={right}>
+			<button type="button" aria-label={zh.right} title={zh.right} onClick={right}>
 				<PanelIcon right />
 			</button>
 		</header>

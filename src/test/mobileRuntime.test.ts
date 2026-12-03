@@ -69,6 +69,11 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 				localBooks.map((b) => b.name),
 				['海风手记'],
 			);
+			const plusMenu = await api.tabs.openMenu();
+			assert.deepEqual(
+				plusMenu.localBooks?.map((b) => b.name),
+				['海风手记'],
+			);
 
 			// Create a brand new local book -> returns empty -> initialize it.
 			const created = await mobile.createBook({ name: '星海漫记', location: 'local' });
