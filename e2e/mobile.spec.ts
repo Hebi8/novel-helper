@@ -151,6 +151,11 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(page.locator('.book-tabbar')).toHaveCount(0);
 		const exitFocusPill = page.getByRole('button', { name: '退出专注', exact: true });
 		await expect(exitFocusPill).toBeVisible();
+		const ipadPillBox = await exitFocusPill.boundingBox();
+		const ipadScrollerBox = await page.locator('.editor-pane:visible .cm-scroller').boundingBox();
+		expect(ipadPillBox).not.toBeNull();
+		expect(ipadScrollerBox).not.toBeNull();
+		expect(ipadPillBox!.y + ipadPillBox!.height).toBeLessThanOrEqual(ipadScrollerBox!.y + 1);
 		await exitFocusPill.click();
 		await expect(page.locator('.app')).not.toHaveClass(/focus-mode/);
 		await expect(page.locator('.topbar')).toBeVisible();
@@ -251,6 +256,25 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(page.locator('.book-tab')).toHaveCount(2);
 		await page.locator('.book-tab', { hasText: '雾港' }).click();
 		await expect(page.locator('.topbar')).toContainText('雾港');
+
+		// TreeMenu near the bottom viewport edge clamps vertically inside `window.innerHeight`.
+		await page.setViewportSize({ width: 1024, height: 300 });
+		const bottomDots = page.getByRole('tree', { name: '章节', exact: true }).locator('.row-dots').last();
+		await bottomDots.scrollIntoViewIfNeeded();
+		await expect(bottomDots).toBeVisible();
+		const dotsBox = await bottomDots.boundingBox();
+		expect(dotsBox).not.toBeNull();
+		await bottomDots.click();
+		const clampedMenu = page.locator('.context-menu');
+		await expect(clampedMenu).toBeVisible();
+		const menuBox = await clampedMenu.boundingBox();
+		expect(menuBox).not.toBeNull();
+		expect(dotsBox!.y + dotsBox!.height + 4 + menuBox!.height).toBeGreaterThan(300);
+		expect(menuBox!.y).toBeGreaterThanOrEqual(8);
+		expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(300);
+		expect(menuBox!.x).toBeGreaterThanOrEqual(8);
+		expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(1024);
+		await page.locator('.menu-backdrop').click({ position: { x: 600, y: 150 } });
 	});
 
 	test('iPad Portrait (820x1180): sidebars default closed and open as drawers with scrim backdrop', async ({ page }) => {
@@ -319,10 +343,17 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		await expect(page.locator('.cm-content')).toContainText('林小满敲了三下');
 		await expectNoHorizontalOverflow(page, 390);
 
-		// iPhone StatusBar word count must never clip past 390px viewport width, and every TopBar control fits cleanly inside 390px.
+		// iPhone StatusBar word count must never clip past 390px, `上次请求` must stay un-truncated, and every TopBar control fits cleanly inside 390px.
 		const wordsBox = await page.locator('.statusbar .status-chapter-words').boundingBox();
 		expect(wordsBox).not.toBeNull();
 		expect(wordsBox!.x + wordsBox!.width).toBeLessThanOrEqual(390);
+		const reportClip = await page.locator('.statusbar .status-report').evaluate((el) => ({
+			scrollWidth: el.scrollWidth,
+			clientWidth: el.clientWidth,
+			text: el.textContent?.trim(),
+		}));
+		expect(reportClip.text).toBe('上次请求');
+		expect(reportClip.scrollWidth).toBeLessThanOrEqual(reportClip.clientWidth + 1);
 		const topbarOverflow = await page.locator('.topbar button:visible').evaluateAll((buttons) =>
 			buttons.map((button) => {
 				const rect = button.getBoundingClientRect();
@@ -334,11 +365,17 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 			expect(item.right).toBeLessThanOrEqual(390);
 		}
 
-		// Focus mode on iPhone enters cleanly and exits via the floating touch pill with zero overflow.
+		// Focus mode on iPhone reserves a dedicated `.focus-bar` above `.cm-scroller` so prose never passes beneath `.focus-exit-pill`.
 		await page.locator('.topbar').getByRole('button', { name: '专注', exact: true }).click();
 		await expect(page.locator('.app')).toHaveClass(/focus-mode/);
 		await expectNoHorizontalOverflow(page, 390);
-		await page.getByRole('button', { name: '退出专注', exact: true }).click();
+		const phonePill = page.getByRole('button', { name: '退出专注', exact: true });
+		const phonePillBox = await phonePill.boundingBox();
+		const phoneScrollerBox = await page.locator('.editor-pane:visible .cm-scroller').boundingBox();
+		expect(phonePillBox).not.toBeNull();
+		expect(phoneScrollerBox).not.toBeNull();
+		expect(phonePillBox!.y + phonePillBox!.height).toBeLessThanOrEqual(phoneScrollerBox!.y + 1);
+		await phonePill.click();
 		await expect(page.locator('.app')).not.toHaveClass(/focus-mode/);
 		await expectNoHorizontalOverflow(page, 390);
 
@@ -380,6 +417,43 @@ test.describe('iOS / iPadOS MobileShell & Responsive UI', () => {
 		}
 		await settingsModal.getByRole('button', { name: '完成' }).click();
 		await expect(settingsModal).toBeHidden();
+
+		// Long 10,000+ word chapter on iPhone: `.status-report` stays un-truncated while `.status-chapter-words` fits <= 390px,
+		// and scrolling down 500px in Focus Mode never places scrolled prose underneath `.focus-exit-pill`.
+		await page.locator('.topbar').getByRole('button', { name: '并排' }).click();
+		await page.locator('.tabs [role="tab"]', { hasText: '第2章 灯塔' }).click();
+		const phoneEditor = page.locator('.editor-pane:visible .cm-content');
+		await phoneEditor.click();
+		await page.keyboard.press('Meta+ArrowDown');
+		await page.keyboard.press('End');
+		await page.keyboard.insertText(`\n\n${'海风吹过灯塔前的石阶，浪花拍打礁石的声音在雾气里回荡。\n\n'.repeat(450)}`);
+		await expect(page.locator('.statusbar .status-chapter-words')).toHaveText(/1\d,\d{3}/);
+		const longWordsBox = await page.locator('.statusbar .status-chapter-words').boundingBox();
+		expect(longWordsBox).not.toBeNull();
+		expect(longWordsBox!.x + longWordsBox!.width).toBeLessThanOrEqual(390);
+		const longReportClip = await page.locator('.statusbar .status-report').evaluate((el) => ({
+			scrollWidth: el.scrollWidth,
+			clientWidth: el.clientWidth,
+		}));
+		expect(longReportClip.scrollWidth).toBeLessThanOrEqual(longReportClip.clientWidth + 1);
+		await expectNoHorizontalOverflow(page, 390);
+
+		await page.locator('.topbar').getByRole('button', { name: '专注', exact: true }).click();
+		const scrolledTop = await page.locator('.editor-pane:visible .cm-scroller').evaluate((el) => {
+			el.scrollTop = 500;
+			return el.scrollTop;
+		});
+		expect(scrolledTop).toBeGreaterThanOrEqual(400);
+		const scrolledPillBox = await page.getByRole('button', { name: '退出专注', exact: true }).boundingBox();
+		const scrolledPaneBox = await page.locator('.editor-panes').boundingBox();
+		const scrolledScrollerBox = await page.locator('.editor-pane:visible .cm-scroller').boundingBox();
+		expect(scrolledPillBox).not.toBeNull();
+		expect(scrolledPaneBox).not.toBeNull();
+		expect(scrolledScrollerBox).not.toBeNull();
+		expect(scrolledPillBox!.y + scrolledPillBox!.height).toBeLessThanOrEqual(scrolledPaneBox!.y + 1);
+		expect(scrolledPillBox!.y + scrolledPillBox!.height).toBeLessThanOrEqual(scrolledScrollerBox!.y + 1);
+		await page.getByRole('button', { name: '退出专注', exact: true }).click();
+		await expect(page.locator('.app')).not.toHaveClass(/focus-mode/);
 	});
 
 	test('renderer ?mobile=demo entry boots MobileShell, supports tapping ghost text and dismissing ghost bar', async ({ page }) => {

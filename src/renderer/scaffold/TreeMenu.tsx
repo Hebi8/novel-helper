@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, useLayoutEffect, useRef, useState } from 'react';
 import { zh } from '../../shared/strings';
 export interface TreeMenuAction {
 	label: string;
@@ -19,7 +19,23 @@ export function TreeMenu({
 	close(): void;
 	actions: TreeMenuAction[];
 }) {
-	const clampedX = typeof window === 'undefined' ? x : Math.max(8, Math.min(x, window.innerWidth - 180));
+	const menuRef = useRef<HTMLDivElement>(null);
+	const [pos, setPos] = useState<{ left: number; top: number }>(() => ({
+		left: typeof window === 'undefined' ? x : Math.max(8, Math.min(x, Math.max(8, window.innerWidth - 180))),
+		top: typeof window === 'undefined' ? y : Math.max(8, y),
+	}));
+	const actionKey = actions.map((action) => action.label).join('\0');
+
+	useLayoutEffect(() => {
+		const el = menuRef.current;
+		if (!el || typeof window === 'undefined') {
+			return;
+		}
+		const left = Math.max(8, Math.min(x, Math.max(8, window.innerWidth - el.offsetWidth - 8)));
+		const top = Math.max(8, Math.min(y, Math.max(8, window.innerHeight - el.offsetHeight - 8)));
+		setPos((current) => (current.left === left && current.top === top ? current : { left, top }));
+	}, [x, y, actions.length, actionKey]);
+
 	return (
 		<div
 			className="menu-backdrop"
@@ -31,10 +47,11 @@ export function TreeMenu({
 			}}
 		>
 			<div
+				ref={menuRef}
 				className="context-menu"
 				role="menu"
 				aria-label={label}
-				style={{ left: clampedX, top: y }}
+				style={{ left: pos.left, top: pos.top }}
 				onMouseDown={(event) => event.stopPropagation()}
 			>
 				{actions.map((action, i) => (

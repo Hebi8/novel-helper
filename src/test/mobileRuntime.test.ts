@@ -114,6 +114,19 @@ describe('Mobile Runtime (createMobileRuntime / AppAPI)', () => {
 			tabState = await api.tabs.state();
 			assert.equal(tabState.tabs.find((t) => t.active)?.title, '雾港');
 
+			// Creating an empty book while a live `onOpenResult` listener is attached must NOT leave stale `openResult` on `雾港`.
+			const liveResults: string[] = [];
+			const unsubOpenResult = api.book.onOpenResult((res) => liveResults.push(res.kind));
+			try {
+				const extra = await mobile.createBook({ name: '风灯记', location: 'local' });
+				assert.equal(extra.kind, 'empty');
+				assert.deepEqual(liveResults, ['empty']);
+			} finally {
+				unsubOpenResult();
+			}
+			const fogBoot = await api.window.bootstrap();
+			assert.equal(fogBoot.openResult, undefined);
+
 			for (const tab of [...tabState.tabs]) {
 				await api.tabs.close(tab.id);
 			}

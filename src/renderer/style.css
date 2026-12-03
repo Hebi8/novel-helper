@@ -1826,6 +1826,7 @@ select:focus-visible {
 .context-menu button {
 	text-align: left;
 	padding: 6px 14px;
+	white-space: nowrap;
 }
 .cm-editor .cm-tooltip.lore-tooltip {
 	border: 0;
@@ -1845,20 +1846,22 @@ select:focus-visible {
 .focus-mode .tabs {
 	display: none;
 }
+.focus-bar {
+	flex-shrink: 0;
+	display: flex;
+	justify-content: flex-end;
+	align-items: center;
+	background: var(--paper);
+	padding: max(6px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 4px max(12px, env(safe-area-inset-left));
+}
 .focus-exit-pill {
-	position: fixed;
-	top: max(10px, env(safe-area-inset-top));
-	right: max(12px, env(safe-area-inset-right));
-	z-index: 25;
 	padding: 4px 10px;
 	font-size: 12px;
 	border-radius: 999px;
 	border: 1px solid var(--line);
 	background: color-mix(in srgb, var(--panel) 82%, transparent);
 	color: var(--soft);
-	backdrop-filter: blur(8px);
-	-webkit-backdrop-filter: blur(8px);
-	opacity: 0.65;
+	opacity: 0.7;
 	transition: opacity 0.15s ease;
 }
 .focus-exit-pill:hover,
@@ -2757,17 +2760,21 @@ select:focus-visible {
 	}
 	.statusbar .status-daily-words,
 	.statusbar .status-usage,
-	.statusbar .status-report,
-	.statusbar .status-buoy {
+	.statusbar .status-buoy,
+	.statusbar .status-conflict {
 		flex: 0 1 auto;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
 	.statusbar .status-usage,
-	.statusbar .status-report,
-	.statusbar .status-buoy {
+	.statusbar .status-buoy,
+	.statusbar .status-conflict {
 		display: block;
+	}
+	.statusbar .status-report {
+		flex-shrink: 0;
+		white-space: nowrap;
 	}
 	.statusbar .grow {
 		flex: 1 1 0;

@@ -717,9 +717,11 @@ export function App() {
 					right={actions['right:toggle']}
 				/>
 				{focus ? (
-					<button type="button" className="focus-exit-pill" aria-label={zh.exitFocus} title={zh.exitFocus} onClick={toggleFocus}>
-						{zh.exitFocus}
-					</button>
+					<div className="focus-bar">
+						<button type="button" className="focus-exit-pill" aria-label={zh.exitFocus} title={zh.exitFocus} onClick={toggleFocus}>
+							{zh.exitFocus}
+						</button>
+					</div>
 				) : null}
 				{openResult?.kind === 'error' && book ? (
 					<div role="alert" className="notice">

@@ -546,20 +546,26 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 
 			if (prepared.roots) {
 				const res: OpenResult = { kind: 'choices', roots: prepared.roots };
-				const current = activeTab();
-				if (current) {
-					current.openResult = res;
+				if (openResultListeners.size === 0) {
+					const current = activeTab();
+					if (current) {
+						current.openResult = res;
+					}
+				} else {
+					openResultListeners.forEach((listener) => listener(res));
 				}
-				openResultListeners.forEach((listener) => listener(res));
 				return res;
 			}
 			if (prepared.initialize) {
 				const res: OpenResult = { kind: 'empty', root: prepared.root };
-				const current = activeTab();
-				if (current) {
-					current.openResult = res;
+				if (openResultListeners.size === 0) {
+					const current = activeTab();
+					if (current) {
+						current.openResult = res;
+					}
+				} else {
+					openResultListeners.forEach((listener) => listener(res));
 				}
-				openResultListeners.forEach((listener) => listener(res));
 				return res;
 			}
 
@@ -1221,10 +1227,11 @@ export async function createMobileRuntime(bridge: IosNativeBridge): Promise<Mobi
 				const tab = activeTab();
 				const [icloudBooks, recent] = await Promise.all([listICloudEntries(), listRecentEntries()]);
 				const notice = tab?.notice;
+				const openResult = tab?.openResult;
 				if (tab) {
 					tab.notice = undefined;
+					tab.openResult = undefined;
 				}
-				const openResult = tab?.openResult;
 				const words: WordsSnapshot =
 					tab?.index && tab.root
 						? {
